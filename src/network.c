@@ -18,6 +18,7 @@
 #include <openssl/ssl.h>
 #include <fcntl.h>
 #include <assert.h>
+#include <poll.h>
 #include "network.h"       
 #include "response.h"       
 #include "request.h"       
@@ -51,6 +52,7 @@ static void clean_CRNL(char *str);
 static void clean_garbage(char *str);
 static void debugf(char *fmt);
 
+static int wait_for_sock(int fd, short events);
 static int send_all(int fd, unsigned char *buf, int len);
 static int recv_all(int fd,unsigned char *buf, int len);
 static int connect_SOCK5(int fd, unsigned char *host,unsigned short port);
@@ -58,6 +60,13 @@ static int split_host_port(char* hostp, struct host *h);
 
 static void format_domain_for_query(char *domain, uint8_t *formatted_domain);
 static char *convert_query_format_domain_to_string(uint8_t* formatted_domain);
+
+
+static int append_chain(struct chain *c, struct host *h,int i);
+static void free_chain(struct chain *c);
+static struct chain *get_last(struct chain *c);
+static int node_exist(struct chain *c, struct host *h);
+static void print_chain(struct chain *c);
 
 #define LISTEN_BACKLOG 50
 #define MAX_BUF_SIZE 2048
@@ -950,6 +959,7 @@ static int connect_SOCK5(int fd, unsigned char *host,unsigned short port)
 	
 	if (buff[1] != 0x00){
 		fprintf(stderr,"(%s): SOCK5 CONNECT to '%s:%u' failed with code 0x%02x\n",prog,host,port,buff[1]);
+		return (int) buff[1];
 		return -1;
 	}
 	
@@ -1725,22 +1735,39 @@ static int send_all(int fd,unsigned char *buf, int len)
 	errno = 0;
 	while( writable > 0){
 		ssize_t r = write(fd,&buf[i],(size_t)writable);
-		if (r <= 0) return -1;
-		i += r;
-		writable -= r;
+		if (r <= 0 && (errno == EAGAIN || errno == EWOULDBLOCK)){
+			if (wait_for_sock(fd,POLLOUT) < 0) return -1;
+		} else if (r <= 0 && errno == EINTR){
+			continue;
+		}else if (r > 0) {
+			i += r;
+			writable -= r;
+		} else {
+			return -1;
+		}
 	}
 	return 0;
 }
 
 static int recv_all(int fd, unsigned char *buf, int len)
 {
+	errno = 0;
 	ssize_t readable = (ssize_t) len;
 	ssize_t i = 0;
 	while ( readable > 0){
 		ssize_t r = read(fd,&buf[i],(size_t)readable);
-		if (r <= 0) return -1;
-		i += r;
-		readable -= r;
+		if (r <= 0 && (errno == EAGAIN || errno == EWOULDBLOCK)){
+			if (wait_for_sock(fd,POLLIN) < 0) return -1;
+		} else if (r <= 0 && errno == EINTR){
+			continue;
+		}else if (r == 0) {
+			return -1;
+		}else if (r > 0) {
+			i += r;
+			readable -= r;
+		} else {
+			return -1;
+		}
 	}
 
 	return 0;	
@@ -1760,7 +1787,7 @@ static int split_host_port(char* hostp, struct host *h)
  		if (hostp[i] == '.' 
 			|| hostp[i] == '-' ) continue;  
 		if (hostp[i] >= 0x41 && hostp[i] <= 0x5A
-			&& hostp[i] >= 0x61 && hostp[i] <= 0x7A) {
+			|| hostp[i] >= 0x61 && hostp[i] <= 0x7A) {
 			alpha++;
 			continue;
 		}
@@ -1784,6 +1811,76 @@ static int split_host_port(char* hostp, struct host *h)
 	return 0;
 }
 
+static int append_chain(struct chain *c, struct host *h,int i)
+{
+	if(node_exist(c,h)) return 0;
+
+	if(!(c->next) 
+		&& c->h.dom[0] == 0x00
+		&& c->h.port[0] == 0x00) {  /*first link*/
+		c->h.dom_type = h->dom_type;
+		memcpy(c->h.port,h->port,strlen(h->port));
+		memcpy(c->h.dom,h->dom,strlen(h->dom));
+		c->pos = i;
+		c->prev = NULL;
+		return 0;
+	}
+
+	struct chain *current = c;
+	struct chain *prev = NULL;
+	
+	while (current->next){
+		current = current->next;
+	}
+
+	current->next = malloc(sizeof *c);
+	if (!(current->next)) return -1;
+	memset(current->next,0,sizeof *c);
+	current->next->prev = current;	
+	struct chain *t = current->next;
+
+	t->h.dom_type = h->dom_type;
+	memcpy(t->h.port,h->port,strlen(h->port));
+	memcpy(t->h.dom,h->dom,strlen(h->dom));
+	t->pos = i;
+	return 0; 
+}
+
+static void free_chain(struct chain *c)
+{
+	// the first node is not allocated
+	struct chain *p = c->next;
+
+	while(p->next){
+		struct chain *t = p->next;
+		free(p);
+		p = t;
+	}
+	free(p);
+}
+static struct chain *get_last(struct chain *c)
+{
+	if(!c) return NULL;
+	struct chain *p = c->next;
+	if(!p) return NULL;
+	while (p->next) p = p->next;
+	return p;
+}
+
+static int node_exist(struct chain *c, struct host *h)
+{
+	if(!c) return 0;
+	size_t s = strlen(c->h.dom);
+	size_t s1 = strlen(h->dom);
+	if(s != s1){
+		return node_exist(c->next,h);
+	}
+	
+	if (strncmp(c->h.dom,h->dom,s) == 0) return 1;
+	
+	return node_exist(c->next,h);
+}
+
 int socket_chains(char **proxies, int opt)
 {
 	// first proxy we use connect_tcp
@@ -1791,20 +1888,36 @@ int socket_chains(char **proxies, int opt)
 	
 	if (!proxies) return -1;
 
+	struct chain c = {0};
+	uint64_t valid = 0;
+	int change_first_hop = 0;
+
+again:
 	struct host h = {0};
-	if (split_host_port(*proxies,&h) == -1) return -1;
+	if(proxies[change_first_hop] == NULL) return -1;
+	if (split_host_port(proxies[change_first_hop],&h) == -1) return -1;
 
 	int sock_fd  = connect_tcp(h.dom,h.port,opt);
 	if (sock_fd == -1){
 		fprintf(stderr,"(%s): cannot hop to the first proxy\n",prog);
 		return -1;
 	}
+
+	fprintf(stderr,"(%s): hopped to the first proxy\n",prog);
+	if (append_chain(&c,&h, change_first_hop) == -1){
+		close(sock_fd);	
+		return -1;
+	}
 	
+	c.first_hop = 1;
 	//CHAINs
-	for(; *proxies != NULL; ++proxies){
+
+	for(uint64_t i = 0; i < 64 && proxies[i] != NULL; ++i){
+		if (c.pos == i) continue;
+		if (valid & (1UL << i)) continue;
 
 		memset(&h,0,sizeof(struct host));	
-		if (split_host_port(*proxies,&h) == -1) return -1;
+		if (split_host_port(proxies[i],&h) == -1) return -1;
 
 		errno = 0;
 		long long n = strtol(h.port,NULL,10);
@@ -1814,13 +1927,91 @@ int socket_chains(char **proxies, int opt)
 		if (n > 0xFFFF) return -1;
 
 		uint16_t un = (uint16_t)n;
-		if (connect_SOCK5(sock_fd,h.dom,un) == -1){
+		int r = connect_SOCK5(sock_fd,h.dom,un);
+		if(r == -1 || r > 0){
 			fprintf(stderr,"failed to connect to %s\n",h.dom);
-			continue;
+			// this is the link in the chain that fails to hop to another
+			struct chain *p = get_last(&c);
+			if(!p){
+				if(c.first_hop)
+					change_first_hop++;
+
+				memset(&c,0,sizeof(c));
+				close(sock_fd);
+				goto again;
+			}
+
+			if (p->first_hop) {
+				change_first_hop++;
+				if(p->prev) {
+					struct chain *pr = p->prev;
+					free(pr->next);
+					pr->next = NULL;
+				}
+
+				close(sock_fd);
+				goto again;
+			} else {
+				if(r < 0)
+					valid |= (1UL << p->pos);
+				else
+					valid |= (1UL << i);
+			}
+
+			if(p->prev) {
+				struct chain *pr = p->prev;
+				free(pr->next);
+				pr->next = NULL;
+			}
+
+
+			close(sock_fd);
+			goto again;
 		}
+		
+		int x = (int) i;
+		if (append_chain(&c,&h,x) == -1){
+			close(sock_fd);	
+			return -1;
+		}
+		
 		fprintf(stderr,"connected to %s\n",h.dom);
 	}
-
+		
 	/*now the socket is tunneld to the last proxy*/
+	/*print the vaid chain*/
+	
+	struct chain *pr = &c;
+	free_chain(&c);
 	return sock_fd;
+}
+
+static void print_chain(struct chain *c)
+{
+	struct chain *pr = c;
+	printf("valid chain: ");
+	while(pr->next){
+		printf("%s",pr->h.dom);
+		if(pr->next->next)
+			printf(" -<>- ");
+		pr = pr->next;
+	}
+	//print the last
+	printf("%s",pr->h.dom);
+	printf("\n");
+}
+
+static int wait_for_sock(int fd, short events)
+{
+	errno = 0;
+	struct pollfd pfd = {fd,events};
+	for (;;) {
+		int r = poll(&pfd, 1, 5000);
+		if (r > 0) return 0;
+		if (r == 0) {
+			errno = ETIMEDOUT; 
+			return -1;
+		}
+		if (errno != EINTR) return -1;
+	}
 }

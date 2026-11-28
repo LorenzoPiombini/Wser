@@ -171,6 +171,13 @@ struct host{
 	char dom[256];
 	char port[6];
 };
+
+struct chain{
+	struct host h;
+	int pos,first_hop;
+	struct chain *next,*prev;
+};
+
 int init_SSL(char** domains, int active_domain, SSL_CTX *** ctxs,char *certificates_path);
 void free_SSL_ctxs(SSL_CTX ***ctxs, int active_domain);
 int wait_for_connections_SSL(int sock_fd,int *cli_sock);
