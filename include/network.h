@@ -21,6 +21,7 @@
 #define INT_PROC_SOCK_SSL 0
 #define INT_PROC_SOCK_PORT_EIGTHY_CERT_REN 1
 
+#define HIDE_IP 0xFF
 extern char unix_sock_ssl[20];
 extern char unix_sock_http[20];
 
@@ -169,7 +170,7 @@ struct data{
 struct host{
 	uint8_t dom_type; //selector for domain type
 	char dom[256];
-	char port[6];
+	char port[7];
 };
 
 struct chain{
@@ -195,11 +196,11 @@ int write_cli_sock(int cli_sock, struct Response *res);
 int write_internal_sock(int socket, char  *data);
 int write_cli_SSL(int cli_sock, struct Response *res, struct Connection_data *cd);
 int wait_for_connections(int sock_fd, int *cli_sock, struct Request *req,int mode);
-int perform_http_request(char *URL, char *req, char **body);
+int perform_http_request(char *URL, char *req, char **body,int options);
 void stop_listening(int sock_fd);
 int parse_URL(char *URL, struct Url *url);
 int req_builder(int method, char *urlstr, char *format_str, char *req, int length,int mode);
 void SSL_client_close();
 int  SSL_client_config();
-int socket_chains(char **proxies, int opt);
+int socket_chains(char **proxies, int opt,struct Url *u);
 #endif

@@ -5,38 +5,40 @@
 #include <errno.h>
 #include <pwd.h>
 #include <sys/stat.h>
+#include <stdint.h>
 #include <sys/types.h>
 #include "limits.h"
 #include "default.h"
+#include "main.h"
 
 
 char dir[PATH_MAX] = {0};
 static char prog[] = "wser";
-static int no_su_setting();
-static int su_setting();
+static int no_su_setting(char ***proxies);
+static int su_setting(char ***proxies);
 static int create_wser_config();
 static int go_to_user_home_dir();
-static int load_wser_config(FILE **config_file);
+static int load_wser_config(FILE **config_file, char ***proxies);
 
-int check_default_setting()
+int check_default_setting(char ***proxies)
 {
 	/* check if the default directory exist*/
 	
 	if(getuid() != 0){
-		if(no_su_setting() == -1) return -1;
+		if(no_su_setting(proxies) == -1) return -1;
 	}else{
-        if(su_setting() == -1) return -1;
+        if(su_setting(proxies) == -1) return -1;
     }
     return 0;
 }
 
-static int su_setting()
+static int su_setting(char ***proxies)
 {
     /*this is root */
         if(go_to_user_home_dir() == -1) return -1;
 
         FILE *cf = NULL;
-		if(load_wser_config(&cf) == -1){
+		if(load_wser_config(&cf,proxies) == -1){
             if(chdir(dir) == -1){
                 fprintf(stderr,"(%s): cannot change directory.\n",prog);
                 return -1;
@@ -99,7 +101,7 @@ static int go_to_user_home_dir()
 	return 0;
 }
 
-static int no_su_setting()
+static int no_su_setting(char ***proxies)
 {
 	/*get the user home path and check/create the defautl folder there*/
 	if(go_to_user_home_dir() == -1) return -1;
@@ -120,7 +122,7 @@ static int no_su_setting()
 				return -1;
 			}
 			FILE *cf = NULL;
-			if(load_wser_config(&cf) == -1){
+			if(load_wser_config(&cf,proxies) == -1){
 				if(chdir(dir) == -1){
 					fprintf(stderr,"(%s): cannot change directory.\n",prog);
 					return -1;
@@ -145,7 +147,7 @@ static int no_su_setting()
 
     /*load the conf file*/
 	FILE *cf = NULL;
-	if(load_wser_config(&cf) == -1){
+	if(load_wser_config(&cf,proxies) == -1){
         if(chdir(dir) == -1){
             fprintf(stderr,"(%s): cannot change directory.\n",prog);
             return -1;
@@ -167,7 +169,7 @@ static int no_su_setting()
 }
 
 
-static int load_wser_config(FILE **config_file)
+static int load_wser_config(FILE **config_file, char ***proxies)
 {
 
 	if(!(*config_file)){ 
@@ -177,6 +179,7 @@ static int load_wser_config(FILE **config_file)
     }
 
 	char line[250] = {0};
+	int look_for_proxy = 0;
 	while(fgets(line,sizeof(line),*config_file)){
 		size_t s = strlen(line);
 		if(sizeof(line) - 1 == s
@@ -209,6 +212,60 @@ static int load_wser_config(FILE **config_file)
 			p = p + strlen("SERVER_LOG_PATH=");
 			while(*p && (*p != '\n' && *p != '\r')) server_log_file[i++] = *p++;
 			continue;
+		}
+		if(strncmp(p,"[Proxy List]",12) == 0) {
+			look_for_proxy = 1;
+			continue;
+		}
+
+		if (look_for_proxy){
+			char *cursor = NULL;
+			size_t len = 0;
+			if (!(*proxies)){
+				char *px = (char *)malloc(HDR + ((sizeof **proxies) * 2));
+				if(!px) return -1;
+				memset(px,0,(sizeof **proxies * 2) + sizeof(uint8_t));
+				px[0] = 2; //size
+				(*proxies) = (char **) (px + HDR) ;
+				int n = (int) px[0];
+				len = strlen(p);
+				cursor = (char *) (px + 1) + (sizeof **proxies * (n -2));
+				cursor = malloc(len+1);		
+				if (!cursor) {
+					free_proxy_data(*proxies);
+					return -1;
+				}
+			
+			}else{
+				unsigned char *px = (unsigned char *)(*proxies) - HDR;
+				unsigned char size = px[0];
+				unsigned char *n = realloc(px, HDR + sizeof(**proxies) * (size + 1));
+				if(!n) return -1;
+				memset(n + HDR + sizeof **proxies * size,0,sizeof **proxies);
+				px = n;
+				px[0] = size + 1;
+				(*proxies) = (char **) (px + HDR) ;
+				int sz = (int) px[0];
+				cursor = (char *) (px + HDR) + (sizeof **proxies * (sz -2));
+				len = strlen(p);
+				cursor = malloc(len+1);		
+				if (!cursor) {
+					free_proxy_data(*proxies);
+					return -1;
+				}
+			
+			}
+			memset(cursor,0,len+1);
+			size_t i = 0;
+			while(i < len 
+				&& *p 
+				&& (*p != '\n'
+					 && *p != '\r'
+					 && *p != ' '
+					 && *p != '#')) cursor[i++] = *p++;
+			
+			unsigned char *a = (unsigned char*)(*proxies) - HDR;
+			(*proxies)[a[0] -2] = cursor;
 		}
 	}
 
@@ -244,7 +301,14 @@ static int create_wser_config(FILE **config_file)
 		"# path where the server will write the logs\n"
 		"SERVER_LOG_PATH=.local/logs/server.log\n\n"
 		"# path where .well-know will be stored. for cert renewal\n"
-		"#ACME_WEBROOT=?\n\n",
+		"#ACME_WEBROOT=?\n\n"
+		"# list of proxy servers, used by wser to hide your ip address.\n"
+		"# NOTE: the logic already defaults to a chain of at list 4 links\n"
+		"# ======>to use this feature you have to provide more than 4 proxies!\n"
+		"# i.e:\n"
+		"[Proxy List]\n"
+		"# ip-addres:port_nr\n"
+		"# xx.xx.xx.xx:port_nr\n",
 		fp);	
     fclose(fp);
 	fp = fopen(".wser.conf","r");

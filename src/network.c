@@ -52,11 +52,13 @@ static void clean_CRNL(char *str);
 static void clean_garbage(char *str);
 static void debugf(char *fmt);
 
-static int wait_for_sock(int fd, short events);
-static int send_all(int fd, unsigned char *buf, int len);
-static int recv_all(int fd,unsigned char *buf, int len);
-static int connect_SOCK5(int fd, unsigned char *host,unsigned short port);
+static int wait_for_sock(int fd, short events,int delay);
+static int send_all(int fd, unsigned char *buf, int len,int delay);
+static int recv_all(int fd, unsigned char *buf, int len, int delay);
+static int connect_SOCK5(int fd, unsigned char *host,unsigned short port,int delay);
 static int split_host_port(char* hostp, struct host *h);
+static int connect_timeout(int fd, struct sockaddr *sa, socklen_t salen, int timeout_ms);
+static int check_exit_ip(int fd); //test
 
 static void format_domain_for_query(char *domain, uint8_t *formatted_domain);
 static char *convert_query_format_domain_to_string(uint8_t* formatted_domain);
@@ -66,6 +68,7 @@ static int append_chain(struct chain *c, struct host *h,int i);
 static void free_chain(struct chain *c);
 static struct chain *get_last(struct chain *c);
 static int node_exist(struct chain *c, struct host *h);
+static int nodes_count(struct chain *c);
 static void print_chain(struct chain *c);
 
 #define LISTEN_BACKLOG 50
@@ -902,90 +905,126 @@ int SSL_client_config(){
 	return 0;
 }
 
-static int connect_SOCK5(int fd, unsigned char *host,unsigned short port)
+static int connect_SOCK5(int fd, unsigned char *host,unsigned short port,int delay)
 {
 
-	int buffer_size = 3 + 7 + 255; /*hello + request*/
-	unsigned char buff[buffer_size];
-	memset(buff,0,buffer_size);
+	unsigned char hello[4] = {0};
+	unsigned char connect[265] = {0};
 	int i = 0;
 	/*hello*/
-	buff[i++] = 0x05;
-	buff[i++] = 0x01;
-	buff[i++] = 0x00;
+	hello[i++] = 0x05;
+	hello[i++] = 0x01;
+	hello[i++] = 0x00;
 
-	/*connect*/
-	buff[i++] = 0x05;
-	buff[i++] = 0x01;
-	buff[i++] = 0x00;
+	if (send_all(fd,hello,i,8000) == -1) return -1;
 
-	if (inet_pton(AF_INET, host, &buff[i + 1]) == 1){
-		buff[i++] = 0x01;
-		i += 4;
-	} else if (inet_pton(AF_INET6, host, &buff[i + 1]) == 1){
-		buff[i++] = 0x04;
-		i += 4;
-	} else {
-		size_t s = strlen((char*)host);
-		if (s > 255) return -1;
-		buff[i++] = 0x03;
-		buff[i++] = (unsigned char) s; 
-		memcpy(&buff[i],host,s);
-		i += (int)s;
-	}
+	memset(hello,0,4);
 
-	buff[i++] = port >> 8;
-	buff[i++] = port & 0x00FF;
-	
-	if (send_all(fd,buff,i) == -1) return -1;
+	if (recv_all(fd,hello,2,15000) == -1) return -1;
 
-	memset(buff,0,buffer_size);
-	if (recv_all(fd,buff,2) == -1) return -1;
-
-	if (buff[0] != 0x05){
+	if (hello[0] != 0x05){
 		fprintf(stderr,"(%s): proxy '%s' does not support SOCK5\n",prog,host);
 		return -1;
 	}
 
-	if (buff[1] != 0x00) {
+	if (hello[1] != 0x00) {
 		fprintf(stderr,"(%s): proxy '%s' does not support no-auth\n",prog,host);
 		return -1;
 	}
-	
-	
-	memset(buff,0,2);
 
-	if (recv_all(fd,buff,4) == -1) return -1;
+	i = 0;
+	/*connect*/
+	connect[i++] = 0x05;
+	connect[i++] = 0x01;
+	connect[i++] = 0x00;
+
+	if (inet_pton(AF_INET, host, &connect[i + 1]) == 1){
+		connect[i++] = 0x01;
+		i += 4;
+	} else if (inet_pton(AF_INET6, host, &connect[i + 1]) == 1){
+		connect[i++] = 0x04;
+		i += 4;
+	} else {
+		size_t s = strlen((char*)host);
+		if (s > 255) return -1;
+		connect[i++] = 0x03;
+		connect[i++] = (unsigned char) s; 
+		memcpy(&connect[i],host,s);
+		i += (int)s;
+	}
+
+	connect[i++] = port >> 8;
+	connect[i++] = port & 0x00FF;
 	
-	if (buff[1] != 0x00){
-		fprintf(stderr,"(%s): SOCK5 CONNECT to '%s:%u' failed with code 0x%02x\n",prog,host,port,buff[1]);
-		return (int) buff[1];
+	if (send_all(fd,connect,i,8000) == -1) return -1;
+
+	
+	memset(connect,0,256);
+	if (recv_all(fd,connect,4,15000) == -1) return -1;
+	
+	if (connect[1] != 0x00){
+		fprintf(stderr,"(%s): SOCK5 CONNECT to '%s:%u' failed with code 0x%02x\n",prog,host,port,connect[1]);
+		return (int) connect[1];
 		return -1;
 	}
 	
 
 	size_t addr_len = 0;
-	switch(buff[3]){
+	switch(connect[3]){
 	default : return -1;
 	case 0x01: addr_len = 4; break;
 	case 0x04: addr_len = 16; break;
 	case 0x03: 
 	{
-		memset(buff,0,4);	
-		if(recv_all(fd,buff,1) == -1) return -1;
+		memset(connect,0,4);	
+		if(recv_all(fd,connect,1,15000) == -1) return -1;
 	
-		addr_len = (size_t)buff[0];
+		addr_len = (size_t)connect[0];
 		break;
 	}
 	}
 	
-	memset(buff,0,4);	
+	memset(connect,0,4);	
 
 	/* 	this read is just to consume the bytes
 		maybe in the future we can log this data
 	*/
-	if (recv_all(fd,buff,(int)(addr_len + 2)) == -1) return -1;
+	if (recv_all(fd,connect,(int)(addr_len + 2),15000) == -1) return -1;
 	return 0;	
+}
+
+
+static int connect_timeout(int fd, struct sockaddr *sa, socklen_t salen, int timeout_ms)
+{
+	errno = 0;
+	int flags = fcntl(fd,F_GETFL);
+	if (flags == -1 
+		|| fcntl(fd,F_SETFL,flags | SOCK_NONBLOCK) == -1) return -1;
+	
+	if (connect(fd,sa,salen) == 0) return 0;
+	if (errno != EINPROGRESS) return -1;
+
+	struct pollfd monitoring = {fd,POLLOUT};
+	int r = 0;
+	do {
+		r = poll(&monitoring,1,timeout_ms);
+	} while(r == -1 && errno == EINTR);
+
+	if (r == 0) {
+		printf("<-- TIMED OUT\n");
+		fflush(stdout);
+		return -1;
+	}
+	if (r == -1) return -1;
+
+	int soerr = 0;
+	socklen_t len = sizeof(soerr);
+	if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len) == -1) return -1;
+	if (soerr != 0) {
+		printf("failed with %s\n", strerror(soerr));
+		return -1;
+	}
+	return 0;
 }
 
 
@@ -1015,7 +1054,11 @@ int connect_tcp(char *host, char *port, int opt)
 							 	rp->ai_protocol
 							)) == -1) continue;
 
-		if(connect(sock_fd,rp->ai_addr,rp->ai_addrlen) != -1) break;
+		if(opt == SOCK_NONBLOCK){
+			if(connect_timeout(sock_fd,rp->ai_addr,rp->ai_addrlen,8000) != -1) break;
+		} else {
+			if(connect(sock_fd,rp->ai_addr,rp->ai_addrlen) != -1) break;
+		}
 		close(sock_fd);
 	}
 
@@ -1035,7 +1078,7 @@ int connect_tcp(char *host, char *port, int opt)
 	return sock_fd;	
 }
 
-int perform_http_request(char *URL, char *req, char **body)
+int perform_http_request(char *URL, char *req, char **body, int options)
 {
 	/*process the url*/
 	struct Url url = {0};
@@ -1067,7 +1110,14 @@ int perform_http_request(char *URL, char *req, char **body)
 	}
 
 
-	int  sock_fd = connect_tcp(url.host,url.protocol,SOCK_NONBLOCK);
+	int sock_fd = -1;
+	if (options == HIDE_IP){
+		fprintf(stdout,"(%s): -h selected, building proxy chain may take few minutes..\n",prog);
+		sock_fd = socket_chains(proxies,SOCK_NONBLOCK,&url);
+	}else{
+		sock_fd = connect_tcp(url.host,url.protocol,SOCK_NONBLOCK);
+	}
+
 	if (sock_fd == -1) {
 		return -1;
 	} 
@@ -1728,7 +1778,7 @@ static void debugf(char *fmt)
 	printf("\n====================\n");
 }
 
-static int send_all(int fd,unsigned char *buf, int len)
+static int send_all(int fd,unsigned char *buf, int len,int delay)
 {
 	ssize_t writable = (ssize_t) len;
 	ssize_t i = 0;
@@ -1736,7 +1786,7 @@ static int send_all(int fd,unsigned char *buf, int len)
 	while( writable > 0){
 		ssize_t r = write(fd,&buf[i],(size_t)writable);
 		if (r <= 0 && (errno == EAGAIN || errno == EWOULDBLOCK)){
-			if (wait_for_sock(fd,POLLOUT) < 0) return -1;
+			if (wait_for_sock(fd,POLLOUT,delay) < 0) return -1;
 		} else if (r <= 0 && errno == EINTR){
 			continue;
 		}else if (r > 0) {
@@ -1749,7 +1799,7 @@ static int send_all(int fd,unsigned char *buf, int len)
 	return 0;
 }
 
-static int recv_all(int fd, unsigned char *buf, int len)
+static int recv_all(int fd, unsigned char *buf, int len, int delay)
 {
 	errno = 0;
 	ssize_t readable = (ssize_t) len;
@@ -1757,7 +1807,7 @@ static int recv_all(int fd, unsigned char *buf, int len)
 	while ( readable > 0){
 		ssize_t r = read(fd,&buf[i],(size_t)readable);
 		if (r <= 0 && (errno == EAGAIN || errno == EWOULDBLOCK)){
-			if (wait_for_sock(fd,POLLIN) < 0) return -1;
+			if (wait_for_sock(fd,POLLIN,delay) < 0) return -1;
 		} else if (r <= 0 && errno == EINTR){
 			continue;
 		}else if (r == 0) {
@@ -1851,12 +1901,17 @@ static void free_chain(struct chain *c)
 	// the first node is not allocated
 	struct chain *p = c->next;
 
+	if (!p) {
+		memset(c,0,sizeof *c);
+		return;
+	}
 	while(p->next){
 		struct chain *t = p->next;
 		free(p);
 		p = t;
 	}
 	free(p);
+	memset(c,0,sizeof *c);
 }
 static struct chain *get_last(struct chain *c)
 {
@@ -1881,108 +1936,154 @@ static int node_exist(struct chain *c, struct host *h)
 	return node_exist(c->next,h);
 }
 
-int socket_chains(char **proxies, int opt)
+static int nodes_count(struct chain *c)
 {
-	// first proxy we use connect_tcp
-	// first proxy will know your ip address
+	int count = 1; 	
+	struct chain *s = c->next;
+	if (!s) return count;
+	while (s->next) {
+		s = s->next;
+		count++;
+	}
 	
-	if (!proxies) return -1;
+	//count the last node
+	return ++count;
+}
 
-	struct chain c = {0};
-	uint64_t valid = 0;
-	int change_first_hop = 0;
+#define MAX_PROX 64
+#define MIN_CHAIN 4
+#define BIT(i) (UINT64_C(1) << (i))
 
-again:
+static int socket_rechain(char **proxies, int opt,int  *chain,int len, int *reached)
+{
+	
 	struct host h = {0};
-	if(proxies[change_first_hop] == NULL) return -1;
-	if (split_host_port(proxies[change_first_hop],&h) == -1) return -1;
+	if (proxies[chain[0]] == NULL) return -1;
+	if (split_host_port(proxies[chain[0]],&h) == -1) return -1;
 
 	int sock_fd  = connect_tcp(h.dom,h.port,opt);
 	if (sock_fd == -1){
 		fprintf(stderr,"(%s): cannot hop to the first proxy\n",prog);
 		return -1;
 	}
-
-	fprintf(stderr,"(%s): hopped to the first proxy\n",prog);
-	if (append_chain(&c,&h, change_first_hop) == -1){
-		close(sock_fd);	
-		return -1;
-	}
-	
-	c.first_hop = 1;
-	//CHAINs
-
-	for(uint64_t i = 0; i < 64 && proxies[i] != NULL; ++i){
-		if (c.pos == i) continue;
-		if (valid & (1UL << i)) continue;
+	*reached = 1;
+	for(int i = 1; i < len; i++){
 
 		memset(&h,0,sizeof(struct host));	
-		if (split_host_port(proxies[i],&h) == -1) return -1;
+		if (split_host_port(proxies[chain[i]],&h) == -1) return -1;
 
 		errno = 0;
 		long long n = strtol(h.port,NULL,10);
 		if (errno == EINVAL) return -1;
 		
-		
 		if (n > 0xFFFF) return -1;
 
 		uint16_t un = (uint16_t)n;
-		int r = connect_SOCK5(sock_fd,h.dom,un);
-		if(r == -1 || r > 0){
-			fprintf(stderr,"failed to connect to %s\n",h.dom);
-			// this is the link in the chain that fails to hop to another
-			struct chain *p = get_last(&c);
-			if(!p){
-				if(c.first_hop)
-					change_first_hop++;
-
-				memset(&c,0,sizeof(c));
-				close(sock_fd);
-				goto again;
-			}
-
-			if (p->first_hop) {
-				change_first_hop++;
-				if(p->prev) {
-					struct chain *pr = p->prev;
-					free(pr->next);
-					pr->next = NULL;
-				}
-
-				close(sock_fd);
-				goto again;
-			} else {
-				if(r < 0)
-					valid |= (1UL << p->pos);
-				else
-					valid |= (1UL << i);
-			}
-
-			if(p->prev) {
-				struct chain *pr = p->prev;
-				free(pr->next);
-				pr->next = NULL;
-			}
-
-
-			close(sock_fd);
-			goto again;
-		}
 		
-		int x = (int) i;
-		if (append_chain(&c,&h,x) == -1){
+		int delay =  (i -1) * 1000; 
+		int r = connect_SOCK5(sock_fd,h.dom,un,delay);
+		if(r == -1 || r > 0){ 
 			close(sock_fd);	
 			return -1;
 		}
-		
-		fprintf(stderr,"connected to %s\n",h.dom);
+		*reached = i + 1;
 	}
-		
-	/*now the socket is tunneld to the last proxy*/
-	/*print the vaid chain*/
+
+	return sock_fd;
+}
+int socket_chains(char **proxies, int opt,struct Url *u)
+{
+	// first proxy we use connect_tcp
+	// first proxy will know your ip address
 	
-	struct chain *pr = &c;
-	free_chain(&c);
+	if (!proxies) return -1;
+
+	int sock_fd = -1;
+	for(int first = 0; first < 64 && proxies[first]; ++first){
+		struct host h = {0};
+		if(proxies[first] == NULL) return -1;
+		if (split_host_port(proxies[first],&h) == -1) return -1;
+
+		sock_fd  = connect_tcp(h.dom,h.port,opt);
+		if (sock_fd == -1){
+			fprintf(stderr,"(%s): cannot hop to the first proxy\n",prog);
+			continue;
+		}
+
+		fprintf(stderr,"(%s): hopped to the first proxy: '%s'\n",prog,h.dom);
+		int len = 0;
+		int chain[MAX_PROX];
+		uint64_t in_chain = 0;
+		chain[len++] = first;
+		in_chain |= BIT(first);
+		
+		for (int i = 0; i < 64 && proxies[i] && sock_fd != -1; i++) {
+			if (in_chain & BIT(i)) continue;
+
+			memset(&h,0,sizeof(struct host));	
+			if (split_host_port(proxies[i],&h) == -1) return -1;
+
+			errno = 0;
+			long long n = strtol(h.port,NULL,10);
+			if (errno == EINVAL) return -1;
+		
+		
+			if (n > 0xFFFF) return -1;
+
+			uint16_t un = (uint16_t)n;
+			int r = connect_SOCK5(sock_fd,h.dom,un,0);
+			if (r == 0){
+				chain[len++] = i;
+				in_chain |= BIT(i);
+
+				fprintf(stderr,"connected to %s\n",h.dom);
+				continue;
+			}
+			
+			fprintf(stderr,"failed to connect to %s\n",h.dom);
+			close(sock_fd);
+			sock_fd = -1;
+			usleep(300 * 1000);
+	
+			while (len > 0){
+				int reached = 0;	
+				sock_fd = socket_rechain(proxies,opt,chain,len,&reached);
+				if (sock_fd != -1) break; 
+				if (reached == 0) {
+					len = 0;
+					break;
+				}
+				len = reached;
+			}
+			if (len == 0) {
+				sock_fd = -1;
+			}
+		}
+		
+		if (sock_fd != -1 && len >= 4 ){
+			/*now the socket is tunneld to the last proxy*/
+			for(int i = 0; i < len; i++){
+				printf("%s -<>- ",proxies[(int)chain[i]]);
+			}
+			
+			if(u){
+				unsigned short port = 80;
+				if (strncmp(u->protocol,"https",5) == 0) port = 443;
+				int r = connect_SOCK5(sock_fd,u->host,port,0);
+				if (r != 0) {
+					printf("good chain but the last not failed to accept the connection to the final website\n");	
+					close(sock_fd);
+					return -1;
+				}
+			}
+			return sock_fd;
+		}
+		if(sock_fd != -1){
+			close(sock_fd);
+			sock_fd = -1;
+		}
+	}
+
 	return sock_fd;
 }
 
@@ -2001,12 +2102,12 @@ static void print_chain(struct chain *c)
 	printf("\n");
 }
 
-static int wait_for_sock(int fd, short events)
+static int wait_for_sock(int fd, short events,int delay)
 {
 	errno = 0;
 	struct pollfd pfd = {fd,events};
 	for (;;) {
-		int r = poll(&pfd, 1, 5000);
+		int r = poll(&pfd, 1, delay);
 		if (r > 0) return 0;
 		if (r == 0) {
 			errno = ETIMEDOUT; 
@@ -2014,4 +2115,58 @@ static int wait_for_sock(int fd, short events)
 		}
 		if (errno != EINTR) return -1;
 	}
+}
+
+/* Ask ifconfig.me which IP it sees. fd must be a socket that ends at the last proxy. */
+static int check_exit_ip(int fd)
+{
+	/* 1. last hop: the exit proxy connects to the echo service */
+	int r = connect_SOCK5(fd, "ifconfig.me", 80, 0);
+	if (r != 0) {
+		fprintf(stderr, "exit check: CONNECT to ifconfig.me failed (r=%d)\n", r);
+		return -1;
+	}
+
+	/* 2. plain HTTP request. HTTP/1.0 + Connection: close makes the server
+	 *    close when done, so "read until EOF" ends cleanly. /ip returns the
+	 *    bare address as text instead of an HTML page. */
+	const char *req =
+		"GET /ip HTTP/1.0\r\n"
+		"Host: ifconfig.me\r\n"
+		"User-Agent: curl/8.0\r\n"
+		"Connection: close\r\n"
+		"\r\n";
+	if (send_all(fd, (unsigned char *)req, (int)strlen(req), 8000) == -1) return -1;
+
+	/* 3. read the whole response (non-blocking socket: wait on EAGAIN) */
+	char resp[8192];
+	size_t used = 0;
+	for (;;) {
+		ssize_t n = read(fd, resp + used, sizeof resp - 1 - used);
+		if (n > 0) {
+			used += (size_t)n;
+			if (used == sizeof resp - 1) break;          /* buffer full */
+			continue;
+		}
+		if (n == 0) break;                                   /* server closed: done */
+		if (errno == EINTR) continue;
+		if (errno == EAGAIN || errno == EWOULDBLOCK) {
+			if (wait_for_sock(fd, POLLIN, 15000) < 0) return -1;
+			continue;
+		}
+		return -1;
+	}
+	resp[used] = '\0';
+
+	/* the body starts after the blank line that ends the headers */
+	char *body = strstr(resp, "\r\n\r\n");
+	if (!body) {
+		fprintf(stderr, "exit check: unexpected response:\n%s\n", resp);
+		return -1;
+	}
+	body += 4;
+	body[strcspn(body, "\r\n")] = '\0';                          /* trim the newline */
+
+	printf("exit IP seen by the server: %s\n", body);
+	return 0;
 }

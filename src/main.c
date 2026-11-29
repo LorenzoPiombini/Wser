@@ -30,6 +30,7 @@
 char certificates_path[PATH_MAX] = {0};
 char server_log_file[PATH_MAX] = {0};
 char acme_webroot[PATH_MAX] = {0};
+char **proxies = NULL;
 #include <stdint.h>
 
 #define ADDR_MASK 0x0000FFFFFFFFFFFFUL
@@ -52,7 +53,7 @@ char prog[] = "wser";
 int main(int argc, char **argv)
 {	
 	/*this function pupulate TLS certificate path variable, and server log file variable*/
-	if(check_default_setting() == -1){
+	if(check_default_setting(&proxies) == -1){
 		fprintf(stderr,"(%s): cannot start the server, configuration issue.",prog);
 		return -1;
 	} 
@@ -61,6 +62,7 @@ int main(int argc, char **argv)
 	int secure = 0;
 	if (check_arg_list(argc,argv,&domains,inst) == -1) {
 		printf("wrong arguments order or syntax\n");
+		free_proxy_data(proxies);
 		return -1;
 	}
 	
@@ -73,17 +75,20 @@ int main(int argc, char **argv)
 		case DOMAIN: 
 			if(domains == NULL){
 				fprintf(stderr,"cannot start the server, domain needed.\n");
+				free_proxy_data(proxies);
 				return -1;
 			}
 			break;
 		case PROD: 
 			if(domains == NULL){
 				fprintf(stderr,"cannot start the server, domain needed.\n");
+				free_proxy_data(proxies);
 				return -1;
 			}
 			
 			pid_t child = fork();
 			if(child == 0){
+				free_proxy_data(proxies);
 				/*in the child*/
 				int in = open("/dev/null",O_RDONLY);
 				int out = open(server_log_file,O_WRONLY |O_CREAT|O_TRUNC, 0664);
@@ -126,12 +131,14 @@ int main(int argc, char **argv)
 					printf("%s\n",d[i]);
 			}
 			free_domains(d,nr_domains);
+			free_proxy_data(proxies);
 			return 0;
 		}
 	}
 
     if(secure && domains == NULL){
         fprintf(stderr,"(%s): cannot start the server,at least domain needed for secure connection.\n",prog);
+		free_proxy_data(proxies);
         return -1 ;
     }
 
@@ -145,6 +152,7 @@ int main(int argc, char **argv)
 	uint16_t port = secure ? 443 : 80;
 	if((con = listen_port_80(&port)) == -1){
 		fprintf(stderr,"(%s): cannot listen to port %d.\n",prog,port);
+		free_proxy_data(proxies);
 		return -1;
 	}
 
@@ -156,6 +164,7 @@ int main(int argc, char **argv)
 		port = 80;
 		if((con80 = listen_port_80(&port)) == -1){
 			fprintf(stderr,"(%s): cannot listen to port %d.\n",prog,port);
+			free_proxy_data(proxies);
 			close(con);
 			return -1;
 		}
@@ -180,6 +189,7 @@ int main(int argc, char **argv)
 
 		if(ssl_handle_child == 0){
 			/*start signal handle for this process*/
+			free_proxy_data(proxies);
 			if(handle_sig_ssl_process() == -1)
 				exit(1);
 
@@ -239,6 +249,7 @@ int main(int argc, char **argv)
         if(ssl_handle_child > 0) signal_server_process(ssl_handle_child,SIGINT);
         if(con80 >= 0) close(con80);
         stop_listening(con);
+		free_proxy_data(proxies);
         return -1;
     }
 
@@ -246,11 +257,13 @@ int main(int argc, char **argv)
     if(port_80_handle_child == -1){
         if(ssl_handle_child > 0) signal_server_process(ssl_handle_child,SIGINT);
         stop_listening(con);
+		free_proxy_data(proxies);
         return -1;
     }
 
 	/*start 80(HTTP) and cert renewal handle process*/
 	if(port_80_handle_child == 0){
+		free_proxy_data(proxies);
         close(con);
         close(http_pair[1]);
         if(ssl_pair[1] > -1) close(ssl_pair[1]);
@@ -282,13 +295,16 @@ int main(int argc, char **argv)
 		if ( reload_event_fd < 0 ||
 				add_socket_to_monitor(reload_event_fd, EPOLLIN) == -1){
 					fprintf(stderr, "(%s): cannot monitor SIGHUP\n",prog);
+					free_proxy_data(proxies);
 					return -1;
 		}
 	}
 
 	if(con80 != -1){
-		if(add_socket_to_monitor(con80, EPOLLIN) == -1) 
+		if(add_socket_to_monitor(con80, EPOLLIN) == -1) {
+			free_proxy_data(proxies);
 			return -1;
+		}
 	}
 
 	int cli_sock = -1;
@@ -373,6 +389,7 @@ int main(int argc, char **argv)
 		}
 	}
 
+	free_proxy_data(proxies);
 	stop_monitor();
 	stop_listening(con);
 	if(secure)
@@ -383,9 +400,12 @@ int main(int argc, char **argv)
 client:
 
 	int option = 0;
-	int i;
-	while((option = getopt(argc,argv,"g:")) != -1){
+	int i, flag = 0;
+	while((option = getopt(argc,argv,"hg:")) != -1){
 		switch(option){
+			case 'h': 
+				flag = HIDE_IP;
+				break;	
 			case 'g':
 				{
 					char buff[1024] = {0};
@@ -398,20 +418,25 @@ client:
 								/*Grab the header field and build a new request*/
 								if(argv[i+1]){
 									int l = strlen(argv[i+1]);
-									if(snprintf(&buff[wrote],l+3,"%s\r\n",argv[i+1]) == -1)
+									if(snprintf(&buff[wrote],l+3,"%s\r\n",argv[i+1]) == -1){
+										free_proxy_data(proxies);
 										return -1;
+									}
 									wrote += l+2;
 								}
 							}
 						}
 
-						if(snprintf(&buff[wrote],3,"%s","\r\n") == -1)
+						if(snprintf(&buff[wrote],3,"%s","\r\n") == -1){
+							free_proxy_data(proxies);
 							return -1;
+						}
 					}
 					/*create get request*/
 					if(req_builder(GET, optarg,F_STR_GET, buff,0,personalized_req) == -1)
 						return -1;
-					perform_http_request(optarg,buff,NULL);
+					perform_http_request(optarg,buff,NULL,flag);
+					free_proxy_data(proxies);
 					SSL_client_close();
 					break;
 				}
@@ -463,6 +488,13 @@ static int check_arg_list(int argc, char **argv,char ***domains,int *inst)
 					printf("cannot initialized domains\n");
 					return -1;
 				}
+			} else if(strncmp(&argv[1][1],"chg",sz) == 0){
+				inst[CLIENT] = CLIENT;
+				argv[1][0] = '-';
+				argv[1][1] = 'h';
+				argv[1][2] = 'g';
+				argv[1][3] = '\0';
+			
 			}else{
 				return -1;
 			}
@@ -547,4 +579,16 @@ static void free_domains(char **domains,int domain_count){
 	for(int i = 0; i < domain_count; i++)
 		free(*(domains + i));
 	free(domains);
+}
+
+void free_proxy_data(char **proxies)
+{
+	if (!proxies) return;
+	
+	unsigned char *px = (unsigned char*)proxies - HDR ;
+	int size = (int)px[0];
+	for (int i = 0; i < size && proxies[i]; i++) {
+		free(proxies[i]);
+	}
+	free(px);
 }
