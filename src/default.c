@@ -239,7 +239,7 @@ static int load_wser_config(FILE **config_file, char ***proxies)
 			}else{
 				unsigned char *px = (unsigned char *)(*proxies) - HDR;
 				unsigned char size = px[0];
-				if (size > 0xFF) {
+				if (size >= 0xFF - 1) {
 					free_proxy_data(*proxies);
 					return -1;
 				}

@@ -1892,7 +1892,7 @@ static int split_host_port(char* hostp, struct host *h)
 	 
 	memcpy(h->dom,hostp,size);	
 	size_t port_size = s - (size_t)(end - hostp);
-	if (port_size > 0xFFFF) return -1;
+	if (port_size > 5) return -1;
 	memcpy(h->port,end,s - (size_t)(end - hostp));
 
 	return 0;
