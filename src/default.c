@@ -224,7 +224,7 @@ static int load_wser_config(FILE **config_file, char ***proxies)
 			if (!(*proxies)){
 				char *px = (char *)malloc(HDR + ((sizeof **proxies) * 2));
 				if(!px) return -1;
-				memset(px,0,(sizeof **proxies * 2) + sizeof(uint8_t));
+				memset(px,0,(sizeof **proxies * 2) + HDR);
 				px[0] = 2; //size
 				(*proxies) = (char **) (px + HDR) ;
 				int n = (int) px[0];
@@ -239,6 +239,10 @@ static int load_wser_config(FILE **config_file, char ***proxies)
 			}else{
 				unsigned char *px = (unsigned char *)(*proxies) - HDR;
 				unsigned char size = px[0];
+				if (size > 0xFF) {
+					free_proxy_data(*proxies);
+					return -1;
+				}
 				unsigned char *n = realloc(px, HDR + sizeof(**proxies) * (size + 1));
 				if(!n) return -1;
 				memset(n + HDR + sizeof **proxies * size,0,sizeof **proxies);
