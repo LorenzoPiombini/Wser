@@ -1259,9 +1259,17 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 				}
 				if(strstr(pbuf,"transfer-encoding") || strstr(pbuf,"Transfer-Encoding")){
 					tf = 1;
-					sz = read_hex_for_transfer_encoding(&pbuf[ix], &ix); 
-					if(sz == 0)
+					long result = read_hex_for_transfer_encoding(&pbuf[ix], &ix); 
+					if(result == 0){
+						sz = (size_t)result;
 						break;
+					}
+					if (result == -1) {
+						fprintf(stderr,"(%s): an error occured reading the response %s:%d\n",prog,__FILE__,__LINE__);	
+						break;	
+					}
+
+					sz = (size_t)result;
 
 					/*allocate memory for the chunk*/
 					if(&buff[0] == pbuf){
@@ -1693,6 +1701,8 @@ static int wait_for_activity(SSL *ssl, int w_r)
 static long read_hex_for_transfer_encoding(char *hex, long *h_end)
 {
 	char *t = strstr(hex,"\r\n");
+	if (!t) return -1;
+
 	int t_pos = (int)(t - hex);
 	*t = '\0';
 	t--;
@@ -1700,8 +1710,11 @@ static long read_hex_for_transfer_encoding(char *hex, long *h_end)
 		t--; 
 	}
 
+	errno = 0;
 	*h_end += strlen(++t) + 2;        
 	long n = strtol(t,NULL,16);
+	if (errno == EINVAL) return -1;
+
 	hex[t_pos] = '\r';
 	return  n;
 }
