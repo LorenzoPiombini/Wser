@@ -1585,7 +1585,12 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 	}
 
 	close(sock_fd);
-	int index = find_headers_end(buff, secure ? (size_t)bread : b);
+	
+	int index = 0;
+	if (secure && bread < MAX_BUF_SIZE)
+		index = find_headers_end(buff,bread);
+	else if (b < MAX_BUF_SIZE)
+		index = find_headers_end(buff,b);
 
 	if(index >= 0 && body && !(*body)){
 		size_t s = strlen(&buff[index]);
