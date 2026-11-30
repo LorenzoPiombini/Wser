@@ -411,6 +411,7 @@ client:
 					char buff[1024] = {0};
 					int wrote = 0;
 					int personalized_req = 0;
+#if 0
 					if(argc > 3){
 						personalized_req = USER_FIELDS;	
 						for(i = 0; i < argc;i++){
@@ -418,7 +419,8 @@ client:
 								/*Grab the header field and build a new request*/
 								if(argv[i+1]){
 									int l = strlen(argv[i+1]);
-									if(snprintf(&buff[wrote],1023,"%s\r\n",argv[i+1]) == -1){
+									if(wrote < 1023 &&
+										snprintf(&buff[wrote],1023 - wrote,"%s\r\n",argv[i+1]) == -1){
 										free_proxy_data(proxies);
 										return -1;
 									}
@@ -427,11 +429,13 @@ client:
 							}
 						}
 
-						if(snprintf(&buff[wrote],3,"%s","\r\n") == -1){
+						if(wrote < 1023 &&
+								snprintf(&buff[wrote],3,"%s","\r\n") == -1){
 							free_proxy_data(proxies);
 							return -1;
 						}
 					}
+#endif
 					/*create get request*/
 					if(req_builder(GET, optarg,F_STR_GET, buff,0,personalized_req) == -1)
 						return -1;
