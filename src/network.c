@@ -1216,9 +1216,9 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 		while((!eof && !SSL_read_ex(ssl_client,&pbuf[index],byte_to_read,&bread)) || (bread <= byte_to_read) || tf){
 
 			if(!hf){
-				if((ix = find_headers_end(pbuf,strlen(pbuf))) == -1){
+				if((ix = find_headers_end(pbuf,bread)) == -1){
 					/*response header is not complete */
-					index = strlen(pbuf);
+					index = bread;
 					if((size_t)index >= byte_to_read){
 						if(first_alloc){
 							byte_to_read =  first_alloc - index - 1;
@@ -1266,7 +1266,8 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					}
 					if (result == -1) {
 						fprintf(stderr,"(%s): an error occured reading the response %s:%d\n",prog,__FILE__,__LINE__);	
-						break;	
+						/*TODO clean up?*/
+						return -1;
 					}
 
 					sz = (size_t)result;
@@ -1286,7 +1287,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						}
 
 
-						byte_to_read = sz - len -1;
+						byte_to_read = sz - len;
 						memcpy(pbuf,&buff[ix],len);
 						assert(byte_to_read < sz);
 						assert(byte_to_read > 0);
@@ -1450,6 +1451,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						if(sz_to_realloc == 0)
 							break;
 						if(sz_to_realloc == -1){
+							/*TODO clean up?*/
 							return -1;	
 						}
 
@@ -1491,7 +1493,11 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 				long l = 0;
 				if(&buff[0] == pbuf){
 					h_end = find_headers_end(buff, strlen(buff));
-					read_hex_for_transfer_encoding(&buff[h_end],&h_end);
+					long res = read_hex_for_transfer_encoding(&buff[h_end],&h_end);
+					if (res == -1) {
+						/*TODO clean up?*/
+						return -1;
+					}
 					l = strlen(&buff[h_end]) + strlen(pbuf) +1;
 
 				}else{
