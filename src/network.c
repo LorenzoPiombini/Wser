@@ -1276,7 +1276,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						/*Discard the header -- keep the body --*/
 						size_t len = strlen(&buff[ix]);
 						if(sz < len){
-							sz *= 2;	
+							sz += len;	
 						}
 
 						pbuf = calloc(sz+1,sizeof(char));	
@@ -1297,7 +1297,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						/*Discard the header -- keep the body --*/
 						/* 100 bytes of extra buffer*/
 						char *new= calloc(sz += 100,sizeof(char));
-						if(!pbuf){
+						if(!new){
 							close(sock_fd);
 							return -1;
 						}
@@ -1449,6 +1449,9 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						long sz_to_realloc = read_hex_for_transfer_encoding(CRNL,&hinx);		
 						if(sz_to_realloc == 0)
 							break;
+						if(sz_to_realloc == -1){
+							return -1;	
+						}
 
 						char *new = realloc(pbuf,sz += sz_to_realloc);
 						if(!new){
@@ -1465,7 +1468,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						clean_CRNL(pbuf);
 						continue;
 					}
-					index = strlen(pbuf);		
+					index = strlen(pbuf);//strlen is not a great choince		
 					byte_to_read = sz - index -1;
 					if(byte_to_read == 0 && first_alloc > 0){
 						/*realloc*/
@@ -1713,8 +1716,10 @@ static long read_hex_for_transfer_encoding(char *hex, long *h_end)
 	errno = 0;
 	*h_end += strlen(++t) + 2;        
 	long n = strtol(t,NULL,16);
-	if (errno == EINVAL) return -1;
+	if (errno == EINVAL
+		|| errno == ERANGE) return -1;
 
+	if (n < 0) return -1;
 	hex[t_pos] = '\r';
 	return  n;
 }
