@@ -196,7 +196,7 @@ int write_cli_sock(int cli_sock, struct Response *res);
 int write_internal_sock(int socket, char  *data);
 int write_cli_SSL(int cli_sock, struct Response *res, struct Connection_data *cd);
 int wait_for_connections(int sock_fd, int *cli_sock, struct Request *req,int mode);
-int perform_http_request(char *URL, char *req, char **body,int options);
+int perform_http_request_ex(char *URL, char *req, char **body,size_t *body_len, int options);
 void stop_listening(int sock_fd);
 int parse_URL(char *URL, struct Url *url);
 int req_builder(int method, char *urlstr, char *format_str, char *req, int length,int mode);
