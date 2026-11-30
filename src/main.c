@@ -414,11 +414,11 @@ client:
 					if(argc > 3){
 						personalized_req = USER_FIELDS;	
 						for(i = 0; i < argc;i++){
-							if(strncmp(argv[i],"-h",2) == 0){
+							if(strncmp(argv[i],"-H",2) == 0){
 								/*Grab the header field and build a new request*/
 								if(argv[i+1]){
 									int l = strlen(argv[i+1]);
-									if(snprintf(&buff[wrote],l+3,"%s\r\n",argv[i+1]) == -1){
+									if(snprintf(&buff[wrote],1023,"%s\r\n",argv[i+1]) == -1){
 										free_proxy_data(proxies);
 										return -1;
 									}

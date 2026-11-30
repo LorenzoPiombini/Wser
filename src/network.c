@@ -1147,7 +1147,10 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 		fprintf(stdout,"(%s): -h selected, building proxy chain may take few minutes..\n",prog);
 		sock_fd = socket_chains(proxies,SOCK_NONBLOCK,&url);
 	}else{
-		sock_fd = connect_tcp(url.host,url.protocol,SOCK_NONBLOCK);
+		if(secure)
+			sock_fd = connect_tcp(url.host,url.protocol,SOCK_NONBLOCK);
+		else
+			sock_fd = connect_tcp(url.host,url.protocol,0);
 	}
 
 	if (sock_fd == -1) {
@@ -1184,6 +1187,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 	}
 
 	size_t bread = 0;
+	ssize_t b = 0;
 	char buff[MAX_BUF_SIZE] = {0};
 	char *pbuf = &buff[0];
 	char *all_data_from_the_response = NULL;
@@ -1572,18 +1576,18 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 			close(sock_fd);
 			return -1;
 		}
-		ssize_t b;
 		if((b = read(sock_fd,buff,MAX_BUF_SIZE)) == -1){
 			fprintf(stderr,"(%s): cannot read from '%s'.\n",prog,URL);
 			close(sock_fd);
 			return -1;
 		}
+	
 	}
 
 	close(sock_fd);
-	int index = find_headers_end(buff, (size_t)bread);
+	int index = find_headers_end(buff, secure ? (size_t)bread : b);
 
-	if(body && !(*body)){
+	if(index >= 0 && body && !(*body)){
 		size_t s = strlen(&buff[index]);
 		*body = calloc(s+1,sizeof(char));		
 		if(!(*body)){
@@ -1591,8 +1595,10 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 		}
 		// the plus one is to avoid a pointless warning
 		strncpy(*body,&buff[index],s+1);
+	}else if (index >= 0 && buff[0] != '\0') {
+		fprintf(stdout,"\n%s\n",buff);
 	}else{
-		fprintf(stdout,"\n%s\n",&buff[index]);
+		fprintf(stderr,"no response where found\n");
 	}
 	return 0;
 }
@@ -2103,6 +2109,7 @@ int socket_chains(char **proxies, int opt,struct Url *u)
 				len = reached;
 			}
 
+			done_hello = 0;
 			if (len == 0) {
 				sock_fd = -1;
 			}
@@ -2117,7 +2124,7 @@ int socket_chains(char **proxies, int opt,struct Url *u)
 				if(u){
 					unsigned short port = 80;
 					if (strncmp(u->protocol,"https",5) == 0) port = 443;
-					int r = connect_SOCK5(sock_fd,u->host,port,0,1);
+					int r = connect_SOCK5(sock_fd,u->host,port,0,done_hello);
 					if (r != 0) {
 						printf("good chain but the last not failed to accept the connection to the final website\n");	
 						close(sock_fd);
