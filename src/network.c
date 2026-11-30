@@ -1584,7 +1584,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 			close(sock_fd);
 			return -1;
 		}
-		if((b = read(sock_fd,buff,MAX_BUF_SIZE)) == -1){
+		if((b = read(sock_fd,buff,MAX_BUF_SIZE-1)) == -1){
 			fprintf(stderr,"(%s): cannot read from '%s'.\n",prog,URL);
 			close(sock_fd);
 			return -1;
@@ -1594,7 +1594,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 
 	close(sock_fd);
 	
-	int index = 0;
+	int index = -1;
 	if (secure && bread < MAX_BUF_SIZE)
 		index = find_headers_end(buff,bread);
 	else if (b < MAX_BUF_SIZE)
