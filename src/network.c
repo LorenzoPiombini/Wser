@@ -1241,7 +1241,7 @@ int perform_http_request_ex(char *URL, char *req, char **body,size_t *body_len, 
 	struct http_con c = {
 			.fd = -1,
 			.ssl = NULL,
-			 .eof = 0
+			.eof = 0
 	};
 
 	if (body) *body = NULL;
@@ -1268,6 +1268,62 @@ int perform_http_request_ex(char *URL, char *req, char **body,size_t *body_len, 
 		if(!ssl_client && (ssl_client = SSL_new(ctx_client)) == NULL)
 			goto out;
 		c.ssl = ssl_client;
+	}
+	
+	if (options == HIDE_IP){
+		fprintf(stdout,"(%s): -h selected, building proxy chain may take few minutes..\n",prog);
+		sock_fd = socket_chains(proxies,SOCK_NONBLOCK,&url);
+	}else{
+		sock_fd = connect_tcp(url.host,url.protocol,SOCK_NONBLOCK);
+	}
+	
+	if (sock_fd == -1) {
+		fprintf(stderr,"(%s): cannot connect to '%s'\n",prog,URL);
+		goto out;
+	}
+	
+	if (c.ssl) {
+		if (!SSL_set_fd(c.ssl, sock_fd)) goto out;
+		
+		if (!is_ip_literal(url.host) 
+			&& !SSL_set_tlsext_host_name(c.ssl, url.host)) goto out;
+		
+		if (!SSL_set1_host(c.ssl,url.host)) goto out;
+
+		for (;;) {
+			ERR_clear_error();
+			int ret = SSL_connect(c.ssl);
+			if (ret == 1) break;
+			
+			if (ssl_wait(&c,ret) == -1) {
+				fprintf(stderr,"(%s): TLS handshake with '%s' failed.\n",prog,url.host);
+				ERR_print_errors_fp(stderr);
+				goto out;
+			}
+		}
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+		x509 *cert = SSL_get0_peer_certificate(c.ssl);
+		int have_cert = cert != NULL;
+#else
+		x509 *cert = SSL_get_peer_certificate(c.ssl);
+		int have_cert = cert != NULL;
+		X509_free(cert);
+#endif
+		long vr = SSL_get_verify_result(c.ssl);			
+		if (!have_cert || vr != X509_V_OK) {
+			fprintf(stderr,
+				"(%s): certificate verification for '%s' failed: %s.\n",
+				prog,
+				url.host,
+				have_cert ? X509_verify_cert_error_string(vr): "no certificate");
+				goto out;
+		}
+	}
+	
+	/*send request*/
+	if (conn_write_all(&c, req,strlen(req)) == -1) {
+		fprintf(stderr, "(%s): cannot send request to '%s'.\n",prog,url.host);
+		
 	}
 out:
 	/*TODO*/
