@@ -1288,6 +1288,67 @@ static int read_chunk(struct http_con *c, struct http_buf *in, struct http_buf *
 		if (trailer_bytes > HTTP_MAX_HEADER_SIZE) return -1;
 	}
 }
+
+static int conn_write_all(struct http_con *c, char *buf, size_t len)
+{
+	while (len > 0) {
+
+		if (c->ssl) {
+			size_t n = 0;
+			ERR_clear_error();
+
+			int ret = SSL_write_ex(c->ssl,len,&n);
+			if (ret != 1) {
+				switch (ssl_wait(c,ret)) {
+					case SSL_IO_RETRY: continue;	
+					case SSL_IO_EOF: c->eof = 1; break;
+					default: return -1;
+				}
+			}
+
+				buf += n;
+				len -= n;
+		}else {
+			ssize_t n = send(c->fd, buf, len, MSG_NOSIGNAL);
+			if (n < 0) {
+				if (errno == EINTR) continue;
+				if (errno == EAGAIN || errno == EWOULDBLOCK) {
+					if (wait_for_sock(c->fd, POLLOUT) == -1) return -1;
+					continue;
+				}
+				return -1;
+			}
+			buf += n;
+			len -= (size_t)n;
+		}
+	}
+	return 0;
+}
+
+static ssize_t conn_fill(struct http_con *c, struct http_buf *b)
+{
+	if (hb_reserve(b,MAX_BUF_SIZE) == -1) return -1;
+	
+	ssize_t n = conn_read(c, b->data + b->len, MAX_BUF_SIZE);
+	if (n > 0) {
+		b->len += (size_t)n;	
+		b->data[b->len] = '\0';
+	}
+
+	return n;	
+}
+
+static long http_header_end(char *buf, size_t len, size_t form)
+{
+	for (size_t i = from; i + 1 < len; i++) {
+		if (buf[i] != '\n') continue;
+		if (buf[i + 1] == '\n') return (long)(i + 2);
+		
+		if (i + 2 < len && buf[i + 1] == '\r' && buf[i + 2] == '\n')
+			return (long)(i + 3);
+	}
+	return -1;
+}
 static ssize_t conn_read(struct http_con *c, char *buf, size_t len)
 {
 	if (c->eof) return 0;
@@ -1330,6 +1391,62 @@ static int is_ip_literal(char *host)
 	return inet_pton(AF_INET, host, tmp) == -1 || inet_pton(AF_INET6, host, tmp) == 1;
 }
 
+static int http_parse_status(char *buf, size_t len,size_t from)
+{
+	if (len < 12 || strncmp(buf, "HTTP/", 5) != 0) return -1;
+	
+	char *sp = memchr(buf, ' ', len);
+	if (!sp) return -1;
+
+	size_t off = (size_t)(sp - buf);
+	if (!isdigit((unsigned char)sp[1])
+		|| !isdigit((unsigned char) sp[2])
+		|| !isdigit((unsigned char) sp[3])) return -1;
+
+	if (off + 4 < len 
+		&& sp[4] != ' ' 
+		&& sp[4] != '\r'
+		&& sp[4] != '\n') return -1;
+	
+	return (sp[1] - '0') * 100 + (sp[2] - '0') * 10 + (sp[3] - '0');
+}
+
+static int http_next_header(char *hdr, size_t len, size_t *pos, char **name, size_t *nlen, char **val, size_t vlen)
+{
+	while (*pos < len) {
+		char *line = hdr + *pos;
+
+		char *nl = memchr(line, '\n', len - *pos);
+
+		size_t llen = nl ? (size_t)(nl - line) : len - *pos;
+
+		*pos += llen + (nl ? 1 : 0);
+		if (llen && line[llen -1] == '\r') llen--;
+		if (llen == 0) return 0;
+		
+		char *colon = memchr(line, ':',llen);
+		if (!colon || colon == line) continue; /*malformed header*/
+		
+		char *v = colon + 1;
+		char *e = line + llen;
+		while (v < e && (*v == ' ' || *v == '\t')) v++;
+		while (e > v && (e[-1] == ' ' || e[-1] == '\t')) e--;
+
+		*name = line;
+		*nlen = (size_t)(colon - line);
+		*val = v;
+		*vlen = (size_t)(e - v);
+		return 1;
+	}
+
+	return 0;
+}
+
+static int name_is(char *name, size_t nlen, char *want)
+{
+	size_t wl = strlen(want);
+	return nlen == wl && strncasecmp(name, want, wl) == 0;
+} 
 static int parse_content_length(char *v,size_t vlen, unsigned long long *out)
 {
 
@@ -1562,7 +1679,7 @@ int perform_http_request_ex(char *URL, char *req, char **body,size_t *body_len, 
 		*body = result->data;
 		if (body_len) *body_len = result->len;
 		result->data = NULL;
-	} else if() {
+	} else if(result->len > 0) {
 		fwrite(result->data,1,result->len,stdout);
 		fflush(stdout);
 	}
