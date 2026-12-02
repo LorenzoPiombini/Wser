@@ -65,13 +65,6 @@ static void format_domain_for_query(char *domain, uint8_t *formatted_domain);
 static char *convert_query_format_domain_to_string(uint8_t* formatted_domain);
 
 
-static int append_chain(struct chain *c, struct host *h,int i);
-static void free_chain(struct chain *c);
-static struct chain *get_last(struct chain *c);
-static int node_exist(struct chain *c, struct host *h);
-static int nodes_count(struct chain *c);
-static void print_chain(struct chain *c);
-
 #define LISTEN_BACKLOG 50
 #define MAX_BUF_SIZE 2048
 
@@ -1905,8 +1898,10 @@ static int split_host_port(char* hostp, struct host *h)
 	for(int i = 0; i < size; i++) {
 		if (hostp[i] == '.' 
 				|| hostp[i] == '-' ) continue;  
-		if (hostp[i] >= 0x41 && hostp[i] <= 0x5A
-				|| hostp[i] >= 0x61 && hostp[i] <= 0x7A) {
+
+		if ((hostp[i] >= 0x41 && hostp[i] <= 0x5A)
+				|| (hostp[i] >= 0x61 
+					&& hostp[i] <= 0x7A)) {
 			alpha++;
 			continue;
 		}
@@ -1933,94 +1928,6 @@ static int split_host_port(char* hostp, struct host *h)
 	return 0;
 }
 
-static int append_chain(struct chain *c, struct host *h,int i)
-{
-	if(node_exist(c,h)) return 0;
-
-	if(!(c->next) 
-			&& c->h.dom[0] == 0x00
-			&& c->h.port[0] == 0x00) {  /*first link*/
-		c->h.dom_type = h->dom_type;
-		memcpy(c->h.port,h->port,strlen(h->port));
-		memcpy(c->h.dom,h->dom,strlen(h->dom));
-		c->pos = i;
-		c->prev = NULL;
-		return 0;
-	}
-
-	struct chain *current = c;
-	struct chain *prev = NULL;
-
-	while (current->next){
-		current = current->next;
-	}
-
-	current->next = malloc(sizeof *c);
-	if (!(current->next)) return -1;
-	memset(current->next,0,sizeof *c);
-	current->next->prev = current;	
-	struct chain *t = current->next;
-
-	t->h.dom_type = h->dom_type;
-	memcpy(t->h.port,h->port,strlen(h->port));
-	memcpy(t->h.dom,h->dom,strlen(h->dom));
-	t->pos = i;
-	return 0; 
-}
-
-static void free_chain(struct chain *c)
-{
-	// the first node is not allocated
-	struct chain *p = c->next;
-
-	if (!p) {
-		memset(c,0,sizeof *c);
-		return;
-	}
-	while(p->next){
-		struct chain *t = p->next;
-		free(p);
-		p = t;
-	}
-	free(p);
-	memset(c,0,sizeof *c);
-}
-static struct chain *get_last(struct chain *c)
-{
-	if(!c) return NULL;
-	struct chain *p = c->next;
-	if(!p) return NULL;
-	while (p->next) p = p->next;
-	return p;
-}
-
-static int node_exist(struct chain *c, struct host *h)
-{
-	if(!c) return 0;
-	size_t s = strlen(c->h.dom);
-	size_t s1 = strlen(h->dom);
-	if(s != s1){
-		return node_exist(c->next,h);
-	}
-
-	if (strncmp(c->h.dom,h->dom,s) == 0) return 1;
-
-	return node_exist(c->next,h);
-}
-
-static int nodes_count(struct chain *c)
-{
-	int count = 1; 	
-	struct chain *s = c->next;
-	if (!s) return count;
-	while (s->next) {
-		s = s->next;
-		count++;
-	}
-
-	//count the last node
-	return ++count;
-}
 
 #define MAX_PROX 64
 #define MIN_CHAIN 4
@@ -2172,20 +2079,6 @@ int socket_chains(char **proxies, int opt,struct Url *u)
 	return sock_fd;
 }
 
-static void print_chain(struct chain *c)
-{
-	struct chain *pr = c;
-	printf("valid chain: ");
-	while(pr->next){
-		printf("%s",pr->h.dom);
-		if(pr->next->next)
-			printf(" -<>- ");
-		pr = pr->next;
-	}
-	//print the last
-	printf("%s",pr->h.dom);
-	printf("\n");
-}
 
 static int wait_for_sock(int fd, short events,int delay)
 {
