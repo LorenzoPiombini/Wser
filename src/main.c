@@ -439,8 +439,7 @@ client:
 					/*create get request*/
 					if(req_builder(GET, optarg,F_STR_GET, buff,0,personalized_req) == -1)
 						return -1;
-					// refactoring;
-					//perform_http_request(optarg,buff,NULL,flag);
+					perform_http_request(optarg,buff,NULL,flag);
 					free_proxy_data(proxies);
 					SSL_client_close();
 					break;

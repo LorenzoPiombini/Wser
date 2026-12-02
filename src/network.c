@@ -14,15 +14,11 @@
 #include <netdb.h>
 #include <errno.h>
 #include <ifaddrs.h>
-
 #include <openssl/err.h>
 #include <openssl/ssl.h>
-#include <openssl/x509.h>
-
 #include <fcntl.h>
 #include <assert.h>
 #include <poll.h>
-#include <ctype.h>
 #include "network.h"       
 #include "response.h"       
 #include "request.h"       
@@ -49,6 +45,7 @@ SSL *ssl_client = NULL;
 static char prog[] = "wser";
 
 static int SSL_client_setup(SSL_CTX **ctx_client);
+static int handle_client_IO(SSL *ssl, int ret);
 static int wait_for_activity(SSL *ssl, int w_r);
 static long read_hex_for_transfer_encoding(char *, long *);
 static void clean_CRNL(char *str);
@@ -68,55 +65,12 @@ static void format_domain_for_query(char *domain, uint8_t *formatted_domain);
 static char *convert_query_format_domain_to_string(uint8_t* formatted_domain);
 
 
-/*HTTP client helpers*/
-struct http_con {
-	int fd;
-	SSL *ssl;
-	int eof;
-};
-
-struct http_buf{
-	char *data;
-	size_t len;
-	size_t cap;
-};
-static int hb_reserve(struct http_buf *b, size_t extra);
-static int hb_append(struct http_buf *b,const char *str,size_t n);
-static void hb_consume(struct http_buf *b, size_t n);
-static int ssl_wait(struct http_con *c, int ret);
-static int parse_content_length(char *v,size_t vlen, unsigned long long *out);
-static int is_ip_literal(char *host);
-static int read_chunk(struct http_con *c, struct http_buf *in, struct http_buf *out);
-static int is_blank_line(char *s, long l);
-static void last_conding(char *v, size_t vlen, char **tok, size_t *tlen);
-
-#ifndef HTTP_IO_TIMEOUT_MS
-	#define HTTP_IO_TIMEOUT_MS 30000
-#endif
-#ifndef HTTP_MAX_HEADER_SIZE
-	#define HTTP_MAX_HEADER_SIZE (64u * 1024u)
-#endif
-#ifndef HTTP_MAX_BODY_SIZE
-	#define HTTP_MAX_BODY_SIZE (256ull * 1024 * 1024)
-#endif
-#define HTTP_MAX_CHUNK_LINE 4096u
-
-
-enum {
-	SSL_IO_ERROR = -1, 
-	SSL_IO_EOF = 0,
-	SSL_IO_RETRY = 1
-};
-
-enum http_framing {
-	BODY_NONE,
-	BODY_LENGTH,
-	BODY_CHUNKED,
-	BODY_UNTIL_CLOSE
-};
-
-/*------------------------------------------------------*/
-
+static int append_chain(struct chain *c, struct host *h,int i);
+static void free_chain(struct chain *c);
+static struct chain *get_last(struct chain *c);
+static int node_exist(struct chain *c, struct host *h);
+static int nodes_count(struct chain *c);
+static void print_chain(struct chain *c);
 
 #define LISTEN_BACKLOG 50
 #define MAX_BUF_SIZE 2048
@@ -938,7 +892,6 @@ void SSL_client_close(){
 	SSL_CTX_free(ctx_client);
 	SSL_free(ssl_client);
 }
-
 int SSL_client_config(){
 	if(SSL_client_setup(&ctx_client) != 0){
 		if(ctx_client)
@@ -1157,554 +1110,8 @@ int connect_tcp(char *host, char *port, int opt)
 	return sock_fd;	
 }
 
-
-static void last_conding(char *v, size_t vlen, char **tok, size_t *tlen)
-{
-	char *p = v, *end = v + vlen;
-	while(p < end) {
-		char *comma = memchr(p, ',', (size_t)(end - p));
-		char *a = p, *b = comma ? comma : end;
-		char *semi = memchr(a, ';', (size_t)(end - p));
-		if (semi) b = semi;
-		while (a < b && (*a == ' ' || *a == '\t')) a++;
-		while (b > a && (b[-1] == ' ' || b[-1] == '\t')) b--;
-		if (b > a) {
-			*tok = a;
-			*tlen = (size_t)(b - a);
-		}
-		p = comma ? comma + 1: end;
-	}
-}
-
-static int hb_reserve(struct http_buf *b, size_t extra)
-{
-	if (extra > (SIZE_MAX - (b->len - 1))) return -1;
-	
-	size_t need = b->len + extra + 1;
-	if (need <= b->cap) return 0;
-
-	size_t ncap = b->cap ? b->cap : 4096;
-	while (ncap < need) {
-		if (ncap > SIZE_MAX / 2 ) {
-			ncap = need;
-			break;
-		}
-		ncap *= 2;
-	}
-
-	char *p = realloc(b->data,ncap);
-	if (!p) return -1;
-	
-	if (!b->data)
-		p[0] = '\0';
-
-	b->data = p;
-	b->cap = ncap;
-	return 0;
-}
-
-static int hb_append(struct http_buf *b,const char *str,size_t n)
-{
-	if (hb_reserve(b, n) == -1) return -1;
-	
-	memcpy(b->data + b->len, str, n);
-	b->len += n;
-	b->data[b->len] = '\0';
-	return 0;	
-}
-
-static void hb_consume(struct http_buf *b, size_t n)
-{
-	if (n >= b->len) {
-		b->len = 0;
-	} else {
-		memmove(b->data,b->data + n, b->len -n);
-		b->len -= n;
-	}
-	
-	if (b->data)
-		b->data[b->len] = '\0';
-} 
-
-static int is_blank_line(char *s, long l)
-{
-	return l == 1 || (l == 2 && s[0] == '\r');
-}
-
-static int read_chunk(struct http_con *c, struct http_buf *in, struct http_buf *out)
-{
-	for(;;) {
-		long l = need_line(c, in, HTTP_MAX_CHUNK_LINE);
-		if (l < 0) return -1;
-		
-		const char *p = in->data, *d = in->data + l;
-		unsigned long long size = 0;
-		
-		while (p < e && isxdigit((unsigned char)*p)){
-			unsigned int d = isdigit((unsigned char)*p) ? (unsigned char)(*p - '0')
-								: (unsigned int )(tolower((unsigned char)*p) - 'a' + 10);
-			if (size > (ULLONG_MAX -d) / 16) return -1;
-			size = size * 16 +d;
-			p++;
-			digits++;
-		}
-		
-		if (!digits) return -1;
-		
-		while (p < e && (*p == ' ' || *p == '\t')) p++;
-		if (*p != ';' && *p != '\r' && *p != '\n') return -1;
-
-		hb_consume(in,(size_t)l);
-		if (size == 0) break;
-		if (size > HTTP_MAX_BODY_SIZE - out->len) return -1; 
-		
-		unsigned long long remaining = size;
-		while (remaining > 0) {
-			if (in->len == 0 && conn_fill(c,in) <= 0) return -1;
-			size_t take = in->len < remaining ? in->len : (size_t)remaining;
-
-			if (hb_append(out, in->data, take) == -1) return -1;
-
-			hb_consume(in, take);
-			remaining -= take;
-		}
-		
-		l = need_line(c, in,2);
-		if (l < 0 || !is_blank_line(in->data,l)) return -1;
-		hb_consume(in,(size_t)l);
-	}
-
-	size_t trailer_bytes = 0;
-	for (;;) {
-		long l = need_line(c, in, HTTP_MAX_HEADER_SIZE);
-		if (l == -2) return 0;
-		if (l == -1) return -1;
-		
-		int blank = is_blank_line(in->data,l);
-		hb_consume(in, (size_t)l);
-		if (blank) return 0;	
-		
-		trailer_bytes += (size_t)l;
-		if (trailer_bytes > HTTP_MAX_HEADER_SIZE) return -1;
-	}
-}
-
-static int conn_write_all(struct http_con *c, char *buf, size_t len)
-{
-	while (len > 0) {
-
-		if (c->ssl) {
-			size_t n = 0;
-			ERR_clear_error();
-
-			int ret = SSL_write_ex(c->ssl,len,&n);
-			if (ret != 1) {
-				switch (ssl_wait(c,ret)) {
-					case SSL_IO_RETRY: continue;	
-					case SSL_IO_EOF: c->eof = 1; break;
-					default: return -1;
-				}
-			}
-
-				buf += n;
-				len -= n;
-		}else {
-			ssize_t n = send(c->fd, buf, len, MSG_NOSIGNAL);
-			if (n < 0) {
-				if (errno == EINTR) continue;
-				if (errno == EAGAIN || errno == EWOULDBLOCK) {
-					if (wait_for_sock(c->fd, POLLOUT) == -1) return -1;
-					continue;
-				}
-				return -1;
-			}
-			buf += n;
-			len -= (size_t)n;
-		}
-	}
-	return 0;
-}
-
-static ssize_t conn_fill(struct http_con *c, struct http_buf *b)
-{
-	if (hb_reserve(b,MAX_BUF_SIZE) == -1) return -1;
-	
-	ssize_t n = conn_read(c, b->data + b->len, MAX_BUF_SIZE);
-	if (n > 0) {
-		b->len += (size_t)n;	
-		b->data[b->len] = '\0';
-	}
-
-	return n;	
-}
-
-static long http_header_end(char *buf, size_t len, size_t form)
-{
-	for (size_t i = from; i + 1 < len; i++) {
-		if (buf[i] != '\n') continue;
-		if (buf[i + 1] == '\n') return (long)(i + 2);
-		
-		if (i + 2 < len && buf[i + 1] == '\r' && buf[i + 2] == '\n')
-			return (long)(i + 3);
-	}
-	return -1;
-}
-static ssize_t conn_read(struct http_con *c, char *buf, size_t len)
-{
-	if (c->eof) return 0;
-	
-	if (c->ssl){
-		for (;;){
-			size_t n = 0;
-			ERR_clear_error();
-			errno = 0;
-			int ret = SSL_read_ex(c->ssl, buf, len, &n);
-			if (ret == 1) return (ssize_t) n;
-			
-			switch (ssl_wait(c,ret)) {
-			case SSL_IO_RETRY: continue;	
-			case SSL_IO_EOF: c->eof = 1; break;
-			default: return -1;
-			}
-		}
-	}
-
-	for (;;) {
-		ssize_t n = recv(c->fd,buf,len,0);
-		if (n > 0) return n;
-		if (n == 0) {
-			c->eof = 1;
-			return 0;
-		}
-		if (errno == EINTR) continue;
-		if (errno == EAGAIN || errno == EWOULDBLOCK) {
-			if (wait_for_sock(c->fd, POLLIN,HTTP_IO_TIMEOUT_MS) == -1) return -1;
-			continue;
-		}
-		return -1;
-	}
-}
-
-static int is_ip_literal(char *host)
-{
-	unsigned char tmp[sizeof(struct in6_addr)];
-	return inet_pton(AF_INET, host, tmp) == -1 || inet_pton(AF_INET6, host, tmp) == 1;
-}
-
-static int http_parse_status(char *buf, size_t len,size_t from)
-{
-	if (len < 12 || strncmp(buf, "HTTP/", 5) != 0) return -1;
-	
-	char *sp = memchr(buf, ' ', len);
-	if (!sp) return -1;
-
-	size_t off = (size_t)(sp - buf);
-	if (!isdigit((unsigned char)sp[1])
-		|| !isdigit((unsigned char) sp[2])
-		|| !isdigit((unsigned char) sp[3])) return -1;
-
-	if (off + 4 < len 
-		&& sp[4] != ' ' 
-		&& sp[4] != '\r'
-		&& sp[4] != '\n') return -1;
-	
-	return (sp[1] - '0') * 100 + (sp[2] - '0') * 10 + (sp[3] - '0');
-}
-
-static int http_next_header(char *hdr, size_t len, size_t *pos, char **name, size_t *nlen, char **val, size_t vlen)
-{
-	while (*pos < len) {
-		char *line = hdr + *pos;
-
-		char *nl = memchr(line, '\n', len - *pos);
-
-		size_t llen = nl ? (size_t)(nl - line) : len - *pos;
-
-		*pos += llen + (nl ? 1 : 0);
-		if (llen && line[llen -1] == '\r') llen--;
-		if (llen == 0) return 0;
-		
-		char *colon = memchr(line, ':',llen);
-		if (!colon || colon == line) continue; /*malformed header*/
-		
-		char *v = colon + 1;
-		char *e = line + llen;
-		while (v < e && (*v == ' ' || *v == '\t')) v++;
-		while (e > v && (e[-1] == ' ' || e[-1] == '\t')) e--;
-
-		*name = line;
-		*nlen = (size_t)(colon - line);
-		*val = v;
-		*vlen = (size_t)(e - v);
-		return 1;
-	}
-
-	return 0;
-}
-
-static int name_is(char *name, size_t nlen, char *want)
-{
-	size_t wl = strlen(want);
-	return nlen == wl && strncasecmp(name, want, wl) == 0;
-} 
-static int parse_content_length(char *v,size_t vlen, unsigned long long *out)
-{
-
-}
-int perform_http_request_ex(char *URL, char *req, char **body,size_t *body_len, int options)
-{
-	int rc = -1;
-	int sock_fd = -1;
-	struct Url url = {0};
-	struct http_buf  in = {0}, chunked = {0};
-	struct http_buf  *resutl = &in;
-	struct http_con c = {
-			.fd = -1,
-			.ssl = NULL,
-			.eof = 0
-	};
-
-	if (body) *body = NULL;
-	if (body_len) *body_len = 0;
-	if (!URL || !req) return -1;
-	
-	if (parse_URL(URL,&url) == -1) return -1;
-
-	int secure = strncasecmp(url.protocol,"https", 5) == 0;
-	int is_head = strncmp(req,"HEAD ", 5) == 0;
-	
-	if (secure){
-		if (!ctx_client && SSL_client_setup(&ctx_client) != 0) {
-			if (ctx_client)
-				SSL_CTX_free(ctx_client);
-			goto out;
-		}
-		
-		if (ssl_client && !SSL_clear(ssl_client)) {
-			SSL_free(ssl_client);
-			ssl_client = NULL;
-		}
-		
-		if(!ssl_client && (ssl_client = SSL_new(ctx_client)) == NULL)
-			goto out;
-		c.ssl = ssl_client;
-	}
-	
-	if (options == HIDE_IP){
-		fprintf(stdout,"(%s): -h selected, building proxy chain may take few minutes..\n",prog);
-		sock_fd = socket_chains(proxies,SOCK_NONBLOCK,&url);
-	}else{
-		sock_fd = connect_tcp(url.host,url.protocol,SOCK_NONBLOCK);
-	}
-	
-	if (sock_fd == -1) {
-		fprintf(stderr,"(%s): cannot connect to '%s'\n",prog,URL);
-		goto out;
-	}
-	
-	if (c.ssl) {
-		if (!SSL_set_fd(c.ssl, sock_fd)) goto out;
-		
-		if (!is_ip_literal(url.host) 
-			&& !SSL_set_tlsext_host_name(c.ssl, url.host)) goto out;
-		
-		if (!SSL_set1_host(c.ssl,url.host)) goto out;
-
-		for (;;) {
-			ERR_clear_error();
-			int ret = SSL_connect(c.ssl);
-			if (ret == 1) break;
-			
-			if (ssl_wait(&c,ret) == -1) {
-				fprintf(stderr,"(%s): TLS handshake with '%s' failed.\n",prog,url.host);
-				ERR_print_errors_fp(stderr);
-				goto out;
-			}
-		}
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
-		x509 *cert = SSL_get0_peer_certificate(c.ssl);
-		int have_cert = cert != NULL;
-#else
-		x509 *cert = SSL_get_peer_certificate(c.ssl);
-		int have_cert = cert != NULL;
-		X509_free(cert);
-#endif
-		long vr = SSL_get_verify_result(c.ssl);			
-		if (!have_cert || vr != X509_V_OK) {
-			fprintf(stderr,
-				"(%s): certificate verification for '%s' failed: %s.\n",
-				prog,
-				url.host,
-				have_cert ? X509_verify_cert_error_string(vr): "no certificate");
-				goto out;
-		}
-	}
-	
-	/*send request*/
-	if (conn_write_all(&c, req,strlen(req)) == -1) {
-		fprintf(stderr, "(%s): cannot send request to '%s'.\n",prog,url.host);
-		goto out;
-	}
-	
-	int status = -1;
-	size_t hdr_len = 0;
-	for (;;) {
-		long end;
-		size_t scan_from = 0;
-		while((end = http_header_end(in.data, in.len, scan_from)) == -1) {
-			if (in.len > HTTP_MAX_HEADER_SIZE) {
-				fprintf(stderr,"(%s): response header too large.\n",prog);	
-				goto out;
-			}
-		
-			scan_from = in.len > 3 ? in.len - 3 : 0;
-			ssize_t n = conn_fill(&c,&in);
-			if (n <= 0) {
-				fprintf(stderr,"(%s): %s before the response headers were complete.\n",prog,n == 0 ? "connection close": "read error");
-				goto out;
-			}
-		}
-		
-		status = http_parse_status(in.data, (size_t)end);
-		if (status < 0) {
-			fprintf(stderr,"(%s): malformed response status line.\n");
-			goto out;
-		}
-		
-		if (status == 101) {
-			fprintf(stderr,"(%s): protocol upgrade (101) not supported.\n",prog);
-			goto out;
-		}
-
-		if (status >= 100 && status < 200) {
-			hb_consume(&in, (size_t)end);
-			continue;
-		}
-
-		hdr_len = (size_t) end;
-		break;
-	}
-	
-	enum http_framing framing = BODY_UNTIL_CLOSE;
-	unsigned long long connect_length = 0;
-	{ /*block for scoping */
-	
-		int has_te,te_chunked, has_cl,cl_bad;
-		has_te = te_chunked = has_cl = cl_bad = 0;
-		
-		const char *nl = memchr(in.dat, '\n', hdr_len);
-		size_t pos = nl ? (size_t)(nl - in.data) + 1 : hdr_len;
-		const char *name, *val;
-		size_t nlen, vlen;
-		
-		while(http_next_header(in.data,hdl_len, &pos, &name, &nlen, &val, &vlen)) {
-			if (name_is(name, nlen, "Transfer-Encoding")) {
-				const char *t = NULL;
-				size_t tl = 0;
-				last_coding(val, vlen,&t, &tl);
-				if (t) {
-					has_te = 1;	
-					te_chunked = tl == 7 && strncasecmp(t,"chunked",7) == 0;
-				}
-			} else if (name_is(name, nlen, "Content-Length:")) {
-				unsigned long long n;
-				if (parse_content_length(val, vlen, &n) == -1
-					|| (has_cl && n != content_length)) {
-					cl_bad = 1;
-				}
-				content_length = n;
-				has_cl = 1;
-			}
-		}
-
-		if (is_head || status == 204 || status == 304) {
-			framing = BODY_NONE;
-		} else if (has_te) {
-			framing = te_chunked ? BODY_CHUNKED : BODY_UNTIL_CLOSE;
-		} else if (has_cl) {
-			if (cl_bad){
-				fprintf(stderr,"(%s): invalid Content-Length in response.\n",prog);
-				goto out;
-			}	
-			if (content_length > HTTP_MAX_BODY_SIZE) {
-				fprintf(stderr,"(%s): body is too large (%llu bytes).\n",prog,content_length);
-				goto out;
-			}
-			framing = BODY_LENGTH;
-		}
-	} /*end of scoping block*/
-	
-	hb_consume(&in, hdr_len);
-	switch (framing) {
-	case BODY_NONE:
-		in.len = 0;
-		if (in.data) in.data[0] = '\0';
-		break;
-	case BODY_LENGTH:
-		while (in.len < content_length) {
-			ssize_t n = conn_fill(&c,&in);
-			if (n <= 0) {
-				fprintf(stderr,"(%s): response truncated (%zu of %llu bytes)\n",prog,in.len,content_length);
-				goto out;
-			}
-		}
-		in.len = (size_t) content_length;
-		if (in.data) in.data[in.len] = '\0';
-		break;
-	case BODY_CHUNKED:
-		if (read_chunked(&c, &in, &chunked) == -1) {
-			fprintf(stderr,"(%s): malformed  or truncated chuncked response.\n");
-			goto out;
-		}
-		result = &chuncked;
-		break;
-	case BODY_UNTIL_CLOSE:
-		for (;;) {
-			ssize_t n = conn_fill(&c, &in);
-			if (n == 0) break;
-			if (n < 0) {
-				fprintf(stderr,"(%s): cannot read from '%s'.\n",prog,URL);
-				goto out;
-			}
-			if (in.len > HTTP_MAX_BODY_SIZE) {
-				fprintf(stderr,"(%s): response body too large\n",prog);	
-				goto out;
-			}
-		}
-		break;
-	}
-	
-	if (body) {
-		if (hb_reserve(result,0) == -1) goto out;
-		*body = result->data;
-		if (body_len) *body_len = result->len;
-		result->data = NULL;
-	} else if(result->len > 0) {
-		fwrite(result->data,1,result->len,stdout);
-		fflush(stdout);
-	}
-
-	rc = 0;
-
-out:
-	/*TODO*/
-	if (c.ssl) {
-		if (rc == 0 && !c.eof && SSL_is_init_finished(c.ssl)) SSL_shutdown(ssl_client);
-		SSL_free(ssl_client);
-		ssl_client = NULL;
-	}
-
-	if (sock_fd != -1) close(sock_fd);
-	free(in.data);
-	free(chuncked.data);
-	return rc;
-}
-
 int perform_http_request(char *URL, char *req, char **body, int options)
 {
-	return perform_http_request_ex(URL,req,body,NULL,options);
-}
-#if 0 /*refactor started for perform http req*/
 	/*process the url*/
 	struct Url url = {0};
 	if(parse_URL(URL,&url) == -1) return -1;	
@@ -1768,7 +1175,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 
 		int ret = 0;
 		while((ret = SSL_connect(ssl_client)) != 1){
-			int r = ssl_wait(ssl_client,ret); 
+			int r = handle_client_IO(ssl_client,ret); 
 			if(r == 1)
 				continue;
 			else if( r == 0)
@@ -1788,7 +1195,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 		/*send the request*/
 		size_t bwritten = 0;
 		while(!SSL_write_ex(ssl_client,req,strlen(req),&bwritten)){
-			if(ssl_wait(ssl_client,0) == 1)
+			if(handle_client_IO(ssl_client,0) == 1)
 				continue;
 
 			close(sock_fd);
@@ -2131,7 +1538,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 
 
 			int r = 0;
-			if((r = ssl_wait(ssl_client,0)) == 1){
+			if((r = handle_client_IO(ssl_client,0)) == 1){
 				continue;
 			}else if(r == 0 || r == 2){
 				eof = 1;
@@ -2173,7 +1580,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 
 		int ret = 0;
 		while((ret = SSL_shutdown(ssl_client)) != 1){
-			if(ret < 0 && ssl_wait(ssl_client,ret) == 1)
+			if(ret < 0 && handle_client_IO(ssl_client,ret) == 1)
 				continue;
 
 			close(sock_fd);
@@ -2217,7 +1624,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 	}
 	return 0;
 }
-#endif
+
 int parse_URL(char *URL, struct Url *url)
 {
 	if(!URL) return -1;
@@ -2244,6 +1651,7 @@ int parse_URL(char *URL, struct Url *url)
 
 static int SSL_client_setup(SSL_CTX **ctx)
 {
+
 	*ctx = SSL_CTX_new(TLS_client_method());
 	if(!(*ctx))
 		return -1;
@@ -2258,37 +1666,45 @@ static int SSL_client_setup(SSL_CTX **ctx)
 	return 0;
 }
 
-
-static int ssl_wait(struct http_con *c, int ret)
+static int handle_client_IO(SSL *ssl, int ret)
 {
-	int saved_err = errno;
-	int err = SSL_get_error(c->ssl,ret);
+	int err = SSL_get_error(ssl,ret);
 	ERR_print_errors_fp(stderr);
 	switch(err){
-		default: return -1;
-		case SSL_ERROR_WANT_READ: 
-			return wait_for_sock(c->fd,POLLIN,HTTP_IO_TIMEOUT_MS) == 0 ?
-				SSL_IO_RETRY : SSL_IO_ERROR;
-		case SSL_ERROR_WANT_WRITE:
-			return wait_for_sock(c->fd,POLLOUT,HTTP_IO_TIMEOUT_MS) == 0 ?
-				SSL_IO_RETRY : SSL_IO_ERROR;
-		case SSL_ERROR_ZERO_RETURN:return SSL_IO_EOF; 
+		case SSL_ERROR_NONE:
+			return 2;
+		case SSL_ERROR_ZERO_RETURN:
 		case SSL_ERROR_SYSCALL:
-			if (saved_err == 0 && ERR_peek_error() == 0) return SSL_IO_EOF;
-			break;
+			return 0;
+		case SSL_ERROR_WANT_READ:
+			if(wait_for_activity(ssl,0) == -1)
+				return -1;
+			return 1;
+		case SSL_ERROR_WANT_WRITE:
+			if(wait_for_activity(ssl,1) == -1)
+				return -1;
+			return 1;
 		case SSL_ERROR_SSL:
-#ifdef SSL_R_UNEXPECTED_EOF_WHILE_READING 
-		if ( ERR_GET_REASON(ERR_peek_error()) == SSL_R_UNEXPECTED_EOF_WHILE_READING) {
-			ERR_clear_error();
-			return SSL_IO_EOF;
-		}
-#endif
-		break;
+			return -1;
+		case SSL_ERROR_WANT_CONNECT:
+		case SSL_ERROR_WANT_ACCEPT:
+			return 1;
+		default:
+			return -1;
 	}
-	if (saved_err)
-		fprintf(stderr,"(%s): TLS I/O error: %s\n",prog,strerror(saved_err));
-	ERR_print_errors_fp(stderr);
-	return SSL_IO_ERROR;
+	return -1;
+}
+
+static int wait_for_activity(SSL *ssl, int w_r)
+{
+	int fd = SSL_get_fd(ssl);
+	if(start_monitor(fd) == -1)
+		return -1;
+
+	modify_monitor_event(fd,w_r ? EPOLLOUT : EPOLLIN);
+	int n;
+	do { n = monitor_events(-1); } while(n == MONITOR_INTERRUPTED);
+	return n;
 }
 
 static long read_hex_for_transfer_encoding(char *hex, long *h_end)
@@ -2517,6 +1933,95 @@ static int split_host_port(char* hostp, struct host *h)
 	return 0;
 }
 
+static int append_chain(struct chain *c, struct host *h,int i)
+{
+	if(node_exist(c,h)) return 0;
+
+	if(!(c->next) 
+			&& c->h.dom[0] == 0x00
+			&& c->h.port[0] == 0x00) {  /*first link*/
+		c->h.dom_type = h->dom_type;
+		memcpy(c->h.port,h->port,strlen(h->port));
+		memcpy(c->h.dom,h->dom,strlen(h->dom));
+		c->pos = i;
+		c->prev = NULL;
+		return 0;
+	}
+
+	struct chain *current = c;
+	struct chain *prev = NULL;
+
+	while (current->next){
+		current = current->next;
+	}
+
+	current->next = malloc(sizeof *c);
+	if (!(current->next)) return -1;
+	memset(current->next,0,sizeof *c);
+	current->next->prev = current;	
+	struct chain *t = current->next;
+
+	t->h.dom_type = h->dom_type;
+	memcpy(t->h.port,h->port,strlen(h->port));
+	memcpy(t->h.dom,h->dom,strlen(h->dom));
+	t->pos = i;
+	return 0; 
+}
+
+static void free_chain(struct chain *c)
+{
+	// the first node is not allocated
+	struct chain *p = c->next;
+
+	if (!p) {
+		memset(c,0,sizeof *c);
+		return;
+	}
+	while(p->next){
+		struct chain *t = p->next;
+		free(p);
+		p = t;
+	}
+	free(p);
+	memset(c,0,sizeof *c);
+}
+static struct chain *get_last(struct chain *c)
+{
+	if(!c) return NULL;
+	struct chain *p = c->next;
+	if(!p) return NULL;
+	while (p->next) p = p->next;
+	return p;
+}
+
+static int node_exist(struct chain *c, struct host *h)
+{
+	if(!c) return 0;
+	size_t s = strlen(c->h.dom);
+	size_t s1 = strlen(h->dom);
+	if(s != s1){
+		return node_exist(c->next,h);
+	}
+
+	if (strncmp(c->h.dom,h->dom,s) == 0) return 1;
+
+	return node_exist(c->next,h);
+}
+
+static int nodes_count(struct chain *c)
+{
+	int count = 1; 	
+	struct chain *s = c->next;
+	if (!s) return count;
+	while (s->next) {
+		s = s->next;
+		count++;
+	}
+
+	//count the last node
+	return ++count;
+}
+
 #define MAX_PROX 64
 #define MIN_CHAIN 4
 #define BIT(i) (UINT64_C(1) << (i))
@@ -2665,6 +2170,21 @@ int socket_chains(char **proxies, int opt,struct Url *u)
 	}
 
 	return sock_fd;
+}
+
+static void print_chain(struct chain *c)
+{
+	struct chain *pr = c;
+	printf("valid chain: ");
+	while(pr->next){
+		printf("%s",pr->h.dom);
+		if(pr->next->next)
+			printf(" -<>- ");
+		pr = pr->next;
+	}
+	//print the last
+	printf("%s",pr->h.dom);
+	printf("\n");
 }
 
 static int wait_for_sock(int fd, short events,int delay)
