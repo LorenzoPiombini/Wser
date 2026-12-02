@@ -84,6 +84,12 @@ static int hb_reserve(struct http_buf *b, size_t extra);
 static int hb_append(struct http_buf *b,const char *str,size_t n);
 static void hb_consume(struct http_buf *b, size_t n);
 static int ssl_wait(struct http_con *c, int ret);
+static int parse_content_length(char *v,size_t vlen, unsigned long long *out);
+static int is_ip_literal(char *host);
+static int read_chunk(struct http_con *c, struct http_buf *in, struct http_buf *out);
+static int is_blank_line(char *s, long l);
+static void last_conding(char *v, size_t vlen, char **tok, size_t *tlen);
+
 #ifndef HTTP_IO_TIMEOUT_MS
 	#define HTTP_IO_TIMEOUT_MS 30000
 #endif
@@ -100,6 +106,13 @@ enum {
 	SSL_IO_ERROR = -1, 
 	SSL_IO_EOF = 0,
 	SSL_IO_RETRY = 1
+};
+
+enum http_framing {
+	BODY_NONE,
+	BODY_LENGTH,
+	BODY_CHUNKED,
+	BODY_UNTIL_CLOSE
 };
 
 /*------------------------------------------------------*/
@@ -1145,6 +1158,24 @@ int connect_tcp(char *host, char *port, int opt)
 }
 
 
+static void last_conding(char *v, size_t vlen, char **tok, size_t *tlen)
+{
+	char *p = v, *end = v + vlen;
+	while(p < end) {
+		char *comma = memchr(p, ',', (size_t)(end - p));
+		char *a = p, *b = comma ? comma : end;
+		char *semi = memchr(a, ';', (size_t)(end - p));
+		if (semi) b = semi;
+		while (a < b && (*a == ' ' || *a == '\t')) a++;
+		while (b > a && (b[-1] == ' ' || b[-1] == '\t')) b--;
+		if (b > a) {
+			*tok = a;
+			*tlen = (size_t)(b - a);
+		}
+		p = comma ? comma + 1: end;
+	}
+}
+
 static int hb_reserve(struct http_buf *b, size_t extra)
 {
 	if (extra > (SIZE_MAX - (b->len - 1))) return -1;
@@ -1195,6 +1226,68 @@ static void hb_consume(struct http_buf *b, size_t n)
 		b->data[b->len] = '\0';
 } 
 
+static int is_blank_line(char *s, long l)
+{
+	return l == 1 || (l == 2 && s[0] == '\r');
+}
+
+static int read_chunk(struct http_con *c, struct http_buf *in, struct http_buf *out)
+{
+	for(;;) {
+		long l = need_line(c, in, HTTP_MAX_CHUNK_LINE);
+		if (l < 0) return -1;
+		
+		const char *p = in->data, *d = in->data + l;
+		unsigned long long size = 0;
+		
+		while (p < e && isxdigit((unsigned char)*p)){
+			unsigned int d = isdigit((unsigned char)*p) ? (unsigned char)(*p - '0')
+								: (unsigned int )(tolower((unsigned char)*p) - 'a' + 10);
+			if (size > (ULLONG_MAX -d) / 16) return -1;
+			size = size * 16 +d;
+			p++;
+			digits++;
+		}
+		
+		if (!digits) return -1;
+		
+		while (p < e && (*p == ' ' || *p == '\t')) p++;
+		if (*p != ';' && *p != '\r' && *p != '\n') return -1;
+
+		hb_consume(in,(size_t)l);
+		if (size == 0) break;
+		if (size > HTTP_MAX_BODY_SIZE - out->len) return -1; 
+		
+		unsigned long long remaining = size;
+		while (remaining > 0) {
+			if (in->len == 0 && conn_fill(c,in) <= 0) return -1;
+			size_t take = in->len < remaining ? in->len : (size_t)remaining;
+
+			if (hb_append(out, in->data, take) == -1) return -1;
+
+			hb_consume(in, take);
+			remaining -= take;
+		}
+		
+		l = need_line(c, in,2);
+		if (l < 0 || !is_blank_line(in->data,l)) return -1;
+		hb_consume(in,(size_t)l);
+	}
+
+	size_t trailer_bytes = 0;
+	for (;;) {
+		long l = need_line(c, in, HTTP_MAX_HEADER_SIZE);
+		if (l == -2) return 0;
+		if (l == -1) return -1;
+		
+		int blank = is_blank_line(in->data,l);
+		hb_consume(in, (size_t)l);
+		if (blank) return 0;	
+		
+		trailer_bytes += (size_t)l;
+		if (trailer_bytes > HTTP_MAX_HEADER_SIZE) return -1;
+	}
+}
 static ssize_t conn_read(struct http_con *c, char *buf, size_t len)
 {
 	if (c->eof) return 0;
@@ -1231,6 +1324,16 @@ static ssize_t conn_read(struct http_con *c, char *buf, size_t len)
 	}
 }
 
+static int is_ip_literal(char *host)
+{
+	unsigned char tmp[sizeof(struct in6_addr)];
+	return inet_pton(AF_INET, host, tmp) == -1 || inet_pton(AF_INET6, host, tmp) == 1;
+}
+
+static int parse_content_length(char *v,size_t vlen, unsigned long long *out)
+{
+
+}
 int perform_http_request_ex(char *URL, char *req, char **body,size_t *body_len, int options)
 {
 	int rc = -1;
@@ -1323,15 +1426,168 @@ int perform_http_request_ex(char *URL, char *req, char **body,size_t *body_len, 
 	/*send request*/
 	if (conn_write_all(&c, req,strlen(req)) == -1) {
 		fprintf(stderr, "(%s): cannot send request to '%s'.\n",prog,url.host);
-		
+		goto out;
 	}
+	
+	int status = -1;
+	size_t hdr_len = 0;
+	for (;;) {
+		long end;
+		size_t scan_from = 0;
+		while((end = http_header_end(in.data, in.len, scan_from)) == -1) {
+			if (in.len > HTTP_MAX_HEADER_SIZE) {
+				fprintf(stderr,"(%s): response header too large.\n",prog);	
+				goto out;
+			}
+		
+			scan_from = in.len > 3 ? in.len - 3 : 0;
+			ssize_t n = conn_fill(&c,&in);
+			if (n <= 0) {
+				fprintf(stderr,"(%s): %s before the response headers were complete.\n",prog,n == 0 ? "connection close": "read error");
+				goto out;
+			}
+		}
+		
+		status = http_parse_status(in.data, (size_t)end);
+		if (status < 0) {
+			fprintf(stderr,"(%s): malformed response status line.\n");
+			goto out;
+		}
+		
+		if (status == 101) {
+			fprintf(stderr,"(%s): protocol upgrade (101) not supported.\n",prog);
+			goto out;
+		}
+
+		if (status >= 100 && status < 200) {
+			hb_consume(&in, (size_t)end);
+			continue;
+		}
+
+		hdr_len = (size_t) end;
+		break;
+	}
+	
+	enum http_framing framing = BODY_UNTIL_CLOSE;
+	unsigned long long connect_length = 0;
+	{ /*block for scoping */
+	
+		int has_te,te_chunked, has_cl,cl_bad;
+		has_te = te_chunked = has_cl = cl_bad = 0;
+		
+		const char *nl = memchr(in.dat, '\n', hdr_len);
+		size_t pos = nl ? (size_t)(nl - in.data) + 1 : hdr_len;
+		const char *name, *val;
+		size_t nlen, vlen;
+		
+		while(http_next_header(in.data,hdl_len, &pos, &name, &nlen, &val, &vlen)) {
+			if (name_is(name, nlen, "Transfer-Encoding")) {
+				const char *t = NULL;
+				size_t tl = 0;
+				last_coding(val, vlen,&t, &tl);
+				if (t) {
+					has_te = 1;	
+					te_chunked = tl == 7 && strncasecmp(t,"chunked",7) == 0;
+				}
+			} else if (name_is(name, nlen, "Content-Length:")) {
+				unsigned long long n;
+				if (parse_content_length(val, vlen, &n) == -1
+					|| (has_cl && n != content_length)) {
+					cl_bad = 1;
+				}
+				content_length = n;
+				has_cl = 1;
+			}
+		}
+
+		if (is_head || status == 204 || status == 304) {
+			framing = BODY_NONE;
+		} else if (has_te) {
+			framing = te_chunked ? BODY_CHUNKED : BODY_UNTIL_CLOSE;
+		} else if (has_cl) {
+			if (cl_bad){
+				fprintf(stderr,"(%s): invalid Content-Length in response.\n",prog);
+				goto out;
+			}	
+			if (content_length > HTTP_MAX_BODY_SIZE) {
+				fprintf(stderr,"(%s): body is too large (%llu bytes).\n",prog,content_length);
+				goto out;
+			}
+			framing = BODY_LENGTH;
+		}
+	} /*end of scoping block*/
+	
+	hb_consume(&in, hdr_len);
+	switch (framing) {
+	case BODY_NONE:
+		in.len = 0;
+		if (in.data) in.data[0] = '\0';
+		break;
+	case BODY_LENGTH:
+		while (in.len < content_length) {
+			ssize_t n = conn_fill(&c,&in);
+			if (n <= 0) {
+				fprintf(stderr,"(%s): response truncated (%zu of %llu bytes)\n",prog,in.len,content_length);
+				goto out;
+			}
+		}
+		in.len = (size_t) content_length;
+		if (in.data) in.data[in.len] = '\0';
+		break;
+	case BODY_CHUNKED:
+		if (read_chunked(&c, &in, &chunked) == -1) {
+			fprintf(stderr,"(%s): malformed  or truncated chuncked response.\n");
+			goto out;
+		}
+		result = &chuncked;
+		break;
+	case BODY_UNTIL_CLOSE:
+		for (;;) {
+			ssize_t n = conn_fill(&c, &in);
+			if (n == 0) break;
+			if (n < 0) {
+				fprintf(stderr,"(%s): cannot read from '%s'.\n",prog,URL);
+				goto out;
+			}
+			if (in.len > HTTP_MAX_BODY_SIZE) {
+				fprintf(stderr,"(%s): response body too large\n",prog);	
+				goto out;
+			}
+		}
+		break;
+	}
+	
+	if (body) {
+		if (hb_reserve(result,0) == -1) goto out;
+		*body = result->data;
+		if (body_len) *body_len = result->len;
+		result->data = NULL;
+	} else if() {
+		fwrite(result->data,1,result->len,stdout);
+		fflush(stdout);
+	}
+
+	rc = 0;
+
 out:
 	/*TODO*/
-	return 0;
+	if (c.ssl) {
+		if (rc == 0 && !c.eof && SSL_is_init_finished(c.ssl)) SSL_shutdown(ssl_client);
+		SSL_free(ssl_client);
+		ssl_client = NULL;
+	}
+
+	if (sock_fd != -1) close(sock_fd);
+	free(in.data);
+	free(chuncked.data);
+	return rc;
 }
-#if 0 /*refactor started for perform http req*/
+
 int perform_http_request(char *URL, char *req, char **body, int options)
 {
+	return perform_http_request_ex(URL,req,body,NULL,options);
+}
+#if 0 /*refactor started for perform http req*/
 	/*process the url*/
 	struct Url url = {0};
 	if(parse_URL(URL,&url) == -1) return -1;	
