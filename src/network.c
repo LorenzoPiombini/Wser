@@ -1239,9 +1239,34 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 			
 		}
 	} else {
+		ssize_t r = 0;
+		errno = 0;
+		size_t req_size = strlen(req);
+		ssize_t w = 0;
+		while((r = write(sock_fd,&req[w],req_size)) == -1 
+				|| r >= 0){
+			if(r == -1 
+				&& (errno == EAGAIN
+					|| errno == EWOULDBLOCK)){
+				if(wait_for_sock(sock_fd,EPOLLOUT,2000) == -1) {
+					free(pbuf - 8);
+					return 0;
+				}
+			} else if (r == req_size){
+				break;
+			} else if (r > 0 && r < req_size){
+				req_size -= r;
+				w += r;
+				continue;
+			} else {
+				fprintf(stderr,"(%s): cannot send request to '%s'.\n",prog,URL);
+				close(sock_fd);
+				free(pbuf - 8);
+				return -1;
+			}
+		}
 		/*regular HTTP - not encripted*/
 		ssize_t index = 0;
-		ssize_t r = 0;
 		errno = 0;
 		while ((r = read(sock_fd,&pbuf[index],4096)) <=0
 				|| r > 0) {
