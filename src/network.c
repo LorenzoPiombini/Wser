@@ -25,6 +25,9 @@
 #include "monitor.h"       
 #include "default.h"       
 
+#define BASE_BUFFER_CLIENT_RESPONSE 1024*64 /*64 Kib*/
+#define MAX_BUFFER_CLIENT_RESPONSE 1024*1000*16 /*16Mib*/
+
 char unix_sock_ssl[20] ={0};
 char unix_sock_http[20] ={0};
 
@@ -1178,13 +1181,17 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 			return -1;
 		}
 	}
-
+	
+	unsigned char *response_buffer = calloc(1,8+BASE_BUFFER_CLIENT_RESPONSE);
+	if (!response_buffer) {
+		fprintf(stderr,"(%s): not enough memory to perfom the request");
+		return -1;
+	}
+	*(uint64_t*)response_buffer = (uint64_t) BASE_BUFFER_CLIENT_RESPONSE;
 	size_t bread = 0;
-	ssize_t b = 0;
-	char buff[MAX_BUF_SIZE] = {0};
-	char *pbuf = &buff[0];
+	unsigned char *pbuf = response_buffer + 8;
 	char *all_data_from_the_response = NULL;
-	if(ssl_client){
+	if(ssl_client){ /*HTTPS*/
 		/*send the request*/
 		size_t bwritten = 0;
 		while(!SSL_write_ex(ssl_client,req,strlen(req),&bwritten)){
@@ -1196,426 +1203,475 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 		}
 
 		/*read the response*/
-		size_t first_alloc = 0;
-		long h_end = 0;
 		int index = 0;
-		int eof = 0;
-		int tf = 0;
-		int hf = 0;
-		long ix = 0;
-		size_t sz = 0;
-		int cl = 0;
-		size_t byte_to_read = MAX_BUF_SIZE-1;
-		while((!eof && !SSL_read_ex(ssl_client,&pbuf[index],byte_to_read,&bread)) || (bread <= byte_to_read) || tf){
-
-			if(!hf){
-				if((ix = find_headers_end(pbuf,bread)) == -1){
-					/*response header is not complete */
-					index = bread;
-					if((size_t)index >= byte_to_read){
-						if(first_alloc){
-							byte_to_read =  first_alloc - index - 1;
-							assert(byte_to_read < sz);
-							assert(byte_to_read > 0);
-							assert((sz - strlen(pbuf)) > byte_to_read);
-						}else{
-							if(&buff[0] == pbuf){
-								pbuf = calloc(MAX_BUF_SIZE*2,sizeof(char));
-								if(!pbuf){
-									/*TODO: handle*/
-								}
-								first_alloc += MAX_BUF_SIZE*2;
-								memcpy(pbuf,buff,strlen(buff));
-								index = strlen(pbuf);
-								byte_to_read = first_alloc - index - 1;
-								continue;
-							}	
-						}
-					}else{
-						byte_to_read -= index;
-						//assert(byte_to_read < sz);
-						assert(byte_to_read > 0);
-						//assert((sz - strlen(pbuf)) > byte_to_read);
+		size_t byte_to_read = 4096;
+		/* TODO: we should read the all response at once*/
+		/* TODO: then we perse the response*/
+		int ret = 0;
+		while((ret = SSL_read_ex(ssl_client,&pbuf[index],byte_to_read,&bread)) != 1){
+			int r = handle_client_IO(ssl_client,ret); 
+			if(r == 1) {
+				if( index + bread > BASE_BUFFER_CLIENT_RESPONSE){
+					if (index + bread > MAX_BUFFER_CLIENT_RESPONSE) {
+						free(pbuf - 8);
+						fprintf(stderr,"(%s): response is bigger than 16Mib.\n",prog);
+						return -1;
 					}
-					continue;
+					uint64_t size = *(uint64_t*)(pbuf - 8);
+					unsigned char *n = realloc(pbuf,8 + size + BASE_BUFFER_CLIENT_RESPONSE );
+					if (!n) {
+						fprintf(stderr,"(%s): not enough memory, aborting...",prog);
+						free((unsigned char *)pbuf - 8);
+						return -1;
+					}
+					
+					pbuf = n;
+					*(uint64_t*)(pbuf - 8) = size + BASE_BUFFER_CLIENT_RESPONSE;
 				}
-				hf = 1;
+				index += bread;
+				continue;
+			} else if( r == 0){
+				break;
+			} else {
+				free(pbuf - 8);
+				return -1;
 			}
-
-			/*HERE YOU HAVE ALL THE HEADER*/
-			if(!tf){
-				/*check for transfer encoding */
-				if(pbuf[0] == '{'){
-					if(strstr(pbuf,"\"message\":")){
-						break;
-					}
-				}
-				if(strstr(pbuf,"transfer-encoding") || strstr(pbuf,"Transfer-Encoding")){
-					tf = 1;
-					long result = read_hex_for_transfer_encoding(&pbuf[ix], &ix); 
-					if(result == 0){
-						sz = (size_t)result;
-						break;
-					}
-					if (result == -1) {
-						fprintf(stderr,"(%s): an error occured reading the response %s:%d\n",prog,__FILE__,__LINE__);	
-						/*TODO clean up?*/
+			
+		}
+	} else {
+		/*regular HTTP - not encripted*/
+		ssize_t index = 0;
+		ssize_t r = 0;
+		errno = 0;
+		while ((r = read(sock_fd,&pbuf[index],4096)) <=0
+				|| r > 0) {
+			if (r <= 0 && (errno == EAGAIN || errno == EWOULDBLOCK)){
+				if (wait_for_sock(sock_fd,POLLIN,5000) < 0) return -1;
+			} else if (r <= 0 && errno == EINTR){
+				continue;
+			}else if (r == 0) {
+				break;
+			}else if (r > 0) {
+				if (index + r > BASE_BUFFER_CLIENT_RESPONSE) {
+					if (index + r > MAX_BUFFER_CLIENT_RESPONSE){
+						fprintf(stderr,"(%s): response is bigger than 16Mib.\n",prog);
+						free(pbuf - 8);
 						return -1;
 					}
+					
+					uint64_t size = *(uint64_t*)(pbuf - 8);
+					unsigned char *n = realloc(pbuf,8 + size + BASE_BUFFER_CLIENT_RESPONSE );
+					if (!n) {
+						fprintf(stderr,"(%s): not enough memory, aborting...",prog);
+						free(pbuf - 8);
+						return -1;
+					}
+					
+					pbuf = n;
+					*(uint64_t*)(pbuf - 8) = size + BASE_BUFFER_CLIENT_RESPONSE;
+				}
+				index += r;
+			} else {
+				return -1;
+			}
+		}
+	}
 
-					sz = (size_t)result;
-
-					/*allocate memory for the chunk*/
+	/*here we have the receipt*/
+	printf("recieved all bytes in the response\n");
+	free(pbuf - 8);
+	return -1;
+	
+#if 0	
+	if(!hf){
+		if((ix = find_headers_end(pbuf,bread)) == -1){
+			/*response header is not complete */
+			index = bread;
+			if((size_t)index >= byte_to_read){
+				if(first_alloc){
+					byte_to_read =  first_alloc - index - 1;
+					assert(byte_to_read < sz);
+					assert(byte_to_read > 0);
+					assert((sz - strlen(pbuf)) > byte_to_read);
+				}else{
 					if(&buff[0] == pbuf){
-						/*Discard the header -- keep the body --*/
-						size_t len = strlen(&buff[ix]);
-						if(sz < len){
-							sz += len;	
-						}
-
-						pbuf = calloc(sz+1,sizeof(char));	
+						pbuf = calloc(MAX_BUF_SIZE*2,sizeof(char));
 						if(!pbuf){
-							close(sock_fd);
-							return -1;
+							/*TODO: handle*/
 						}
-
-
-						byte_to_read = sz - len;
-						memcpy(pbuf,&buff[ix],len);
-						assert(byte_to_read < sz);
-						assert(byte_to_read > 0);
-						first_alloc = sz;
-						index = strlen(pbuf);
-						continue;
-					}else{
-						/*Discard the header -- keep the body --*/
-						/* 100 bytes of extra buffer*/
-						char *new= calloc(sz += 100,sizeof(char));
-						if(!new){
-							close(sock_fd);
-							return -1;
-						}
-						memcpy(new,&pbuf[ix],strlen(&pbuf[ix]));
-						free(pbuf);
-						pbuf = new;
-						index = strlen(pbuf);
-						byte_to_read = sz - strlen(&pbuf[ix]) - 1;
-						assert(byte_to_read < sz);
-						assert(byte_to_read > 0);
-						first_alloc = sz;
-						continue;
-					}
-				}
-
-				if(bread == byte_to_read && !hf){
-					if(pbuf == &buff[0]){
-						index = strlen(buff);	
-						pbuf = calloc(MAX_BUF_SIZE*2,sizeof(char));  
-						if(!pbuf){
-							close(sock_fd);
-							return -1;
-						}
-						first_alloc = (MAX_BUF_SIZE * 2);
+						first_alloc += MAX_BUF_SIZE*2;
 						memcpy(pbuf,buff,strlen(buff));
-						byte_to_read = MAX_BUF_SIZE-1;
-						sz = first_alloc;
-						assert((sz - strlen(pbuf)) > byte_to_read);
-						continue;
-					}
-
-					char *new = realloc(pbuf,first_alloc += MAX_BUF_SIZE);
-					if(!new){
-						close(sock_fd);
-						return -1;
-					}
-					pbuf = new;
-					index = strlen(pbuf);
-					byte_to_read = first_alloc - index - 1;
-					continue;
-				}
-
-				/*header is compleate*/
-				char *cont_lt = NULL;
-				if((cont_lt = strstr(pbuf,"Content-Length"))){
-					cl = 1;
-					cont_lt += strlen("Content-Length: ");
-					char *end = strstr(cont_lt,"\r");
-					assert(end != NULL);
-					long lt = end - cont_lt;
-					char num[lt+1];
-					memset(num,0,lt+1);
-					strncpy(num,cont_lt,lt);
-					errno = 0;
-					long n = strtol(num,NULL,10);
-					if(errno == EINVAL){
-						/*Handle this*/	
-					}
-
-					if((int)strlen(&pbuf[ix]) == n){
-						break;
-					}else if((int)strlen(&pbuf[ix]) < n){
-						char *temp = calloc(n+1,sizeof(char));
-						if(!temp){
-							/*handle*/
-						}
-
-						memcpy(temp,&pbuf[ix],strlen(&pbuf[ix]));
-						if(&buff[0] != pbuf){
-							free(pbuf);
-							pbuf = NULL;
-						}
-
-						pbuf = temp;
-						first_alloc = n;
 						index = strlen(pbuf);
-						/* we already have part of the body */
-						byte_to_read = n - index;
+						byte_to_read = first_alloc - index - 1;
 						continue;
-					}
-
-					/*TODO: is this necessery?*/
-
-					if(&buff[0] != pbuf){
-						free(pbuf);
-						pbuf = NULL;
-					}
-
-					pbuf = calloc(n+1,sizeof(char));
-					if(!pbuf){
-						/*handle*/
-
-					}
-					first_alloc = n;
-					index = 0;
-					byte_to_read = n;
-					continue;
-				}
-				if(cl){
-					if(byte_to_read - bread > 0){
-						index = strlen(pbuf);
-						byte_to_read = byte_to_read - bread;
-						continue;
-					}
-					cl = 0;
-					break;
+					}	
 				}
 			}else{
-				//	debugf(pbuf);
-				if(!strstr(pbuf,"\r\n0\r\n")){
-					char *CRNL = strstr(pbuf,"\r\n");
-					if(CRNL){
-						/*make sure you have the all size data*/
-						*CRNL = ' ';
-						if(!strstr(CRNL,"\r\n")){
-							*CRNL = '\r';
-							index = strlen(pbuf);		
-							byte_to_read = sz - index -1;
-							assert(byte_to_read < sz);
-							if(byte_to_read == 0){
-								char *f = strstr(CRNL,"\r\n");
-								*f = '\0';
-								long sn = strtol(pbuf,NULL,16);
-								char *new = realloc(pbuf,sz+sn);
-								if(!new){
-									close(sock_fd);
-									return -1;
-								}
-								pbuf = new;
-								sz += sn;
-								index = strlen(pbuf);		
-								byte_to_read = sz - index -1;
-								assert(byte_to_read < sz);
-								assert(byte_to_read > 0);
-								assert((sz - strlen(pbuf)) > byte_to_read);
-								continue;
-							}
-
-							if((size_t)index > sz){
-								/*realloc*/
-								printf("you are missing a realloc\n");
-							}
-							continue;
-						}
-						/*we have all the chunked size info*/
-						*CRNL = '\r';
-						CRNL += 2;
-						long hinx =(int) (CRNL - pbuf);
-						long sz_to_realloc = read_hex_for_transfer_encoding(CRNL,&hinx);		
-						if(sz_to_realloc == 0)
-							break;
-						if(sz_to_realloc == -1){
-							/*TODO clean up?*/
-							return -1;	
-						}
-
-						char *new = realloc(pbuf,sz += sz_to_realloc);
-						if(!new){
-							close(sock_fd);
-							break;
-						}
-						pbuf  = new;
-						memset(&pbuf[strlen(pbuf)],0,sz- strlen(pbuf));
-						index = strlen(pbuf); 
-						byte_to_read = sz_to_realloc-1;
-						assert(byte_to_read < sz);
-						assert(byte_to_read > 0);
-						assert((sz - strlen(pbuf)) > byte_to_read);
-						clean_CRNL(pbuf);
-						continue;
-					}
-					index = strlen(pbuf);//strlen is not a great choince		
-					byte_to_read = sz - index -1;
-					if(byte_to_read == 0 && first_alloc > 0){
-						/*realloc*/
-						char *new = realloc(pbuf,sz += MAX_BUF_SIZE);
-						if(!new){
-							close(sock_fd);
-							break;
-						}
-						pbuf = new;
-						memset(&pbuf[strlen(pbuf)],0,sz - strlen(pbuf));
-						byte_to_read = sz - strlen(pbuf) - 1;		
-						assert(byte_to_read < sz);
-						assert(byte_to_read > 0);
-						assert((sz - strlen(pbuf)) > byte_to_read);
-					}
-					continue;
-				}
-				/*here you have all the body*/
-				tf = 0;
-				long l = 0;
-				if(&buff[0] == pbuf){
-					h_end = find_headers_end(buff, strlen(buff));
-					long res = read_hex_for_transfer_encoding(&buff[h_end],&h_end);
-					if (res == -1) {
-						/*TODO clean up?*/
-						return -1;
-					}
-					l = strlen(&buff[h_end]) + strlen(pbuf) +1;
-
-				}else{
-					l =  strlen(pbuf) + 1;
-				}
-
-				if(!body){
-					/*l already count for +1 */
-					all_data_from_the_response = calloc(l,sizeof(char));
-					if(!all_data_from_the_response){
-						close(sock_fd);
-						return -1;
-					}
-				}else{
-					*body = calloc(l,sizeof(char));
-					if(!body){
-						close(sock_fd);
-						return -1;
-					}
-				}
-
-				clean_CRNL(pbuf);
-				/*clear the response properly*/
-				clean_garbage(pbuf);
-				if(&buff[0] == pbuf){
-					size_t first_fragment = strlen(&buff[h_end]);
-					strncpy( body ? *body : all_data_from_the_response,&buff[h_end],first_fragment);
-					strncpy(body ? &(*body)[first_fragment] : &all_data_from_the_response[first_fragment],pbuf,strlen(pbuf));
-					free(pbuf);
-					clean_CRNL(body ? *body : all_data_from_the_response);
-				}else{
-					strncpy( body ? *body : all_data_from_the_response,pbuf,strlen(pbuf));
-					free(pbuf);
-					pbuf = NULL;
-				}
-				break;
+				byte_to_read -= index;
+				//assert(byte_to_read < sz);
+				assert(byte_to_read > 0);
+				//assert((sz - strlen(pbuf)) > byte_to_read);
 			}
+			continue;
+		}
+		hf = 1;
+	}
 
-
-			int r = 0;
-			if((r = handle_client_IO(ssl_client,0)) == 1){
-				continue;
-			}else if(r == 0 || r == 2){
-				eof = 1;
+	/*HERE YOU HAVE ALL THE HEADER*/
+	if(!tf){
+		/*check for transfer encoding */
+		if(pbuf[0] == '{'){
+			if(strstr(pbuf,"\"message\":")){
 				break;
 			}
 		}
+		if(strstr(pbuf,"transfer-encoding") || strstr(pbuf,"Transfer-Encoding")){
+			tf = 1;
+			long result = read_hex_for_transfer_encoding(&pbuf[ix], &ix); 
+			if(result == 0){
+				sz = (size_t)result;
+				break;
+			}
+			if (result == -1) {
+				fprintf(stderr,"(%s): an error occured reading the response %s:%d\n",prog,__FILE__,__LINE__);	
+				/*TODO clean up?*/
+				return -1;
+			}
 
-		if(all_data_from_the_response){
-			fwrite(all_data_from_the_response,1,strlen(all_data_from_the_response),stdout);
-			free(all_data_from_the_response);
-		}else if(body){
-			if(*body == NULL){
-				size_t s = strlen(pbuf);
-				*body = calloc(s+1,sizeof(char));	
-				if(!(*body)){
+			sz = (size_t)result;
+
+			/*allocate memory for the chunk*/
+			if(&buff[0] == pbuf){
+				/*Discard the header -- keep the body --*/
+				size_t len = strlen(&buff[ix]);
+				if(sz < len){
+					sz += len;	
+				}
+
+				pbuf = calloc(sz+1,sizeof(char));	
+				if(!pbuf){
 					close(sock_fd);
 					return -1;
 				}
-				int inx = find_headers_end(pbuf,s);
-				if(inx == -1){
-					strncpy(*body,pbuf,s+1);
-					if(pbuf != &buff[0])
-						free(pbuf);
-				}else{
-					size_t sz = strlen(&pbuf[inx]);
-					strncpy(*body,&pbuf[inx],sz+1);
-					if(pbuf != &buff[0])
-						free(pbuf);
+
+
+				byte_to_read = sz - len;
+				memcpy(pbuf,&buff[ix],len);
+				assert(byte_to_read < sz);
+				assert(byte_to_read > 0);
+				first_alloc = sz;
+				index = strlen(pbuf);
+				continue;
+			}else{
+				/*Discard the header -- keep the body --*/
+				/* 100 bytes of extra buffer*/
+				char *new= calloc(sz += 100,sizeof(char));
+				if(!new){
+					close(sock_fd);
+					return -1;
 				}
+				memcpy(new,&pbuf[ix],strlen(&pbuf[ix]));
+				free(pbuf);
+				pbuf = new;
+				index = strlen(pbuf);
+				byte_to_read = sz - strlen(&pbuf[ix]) - 1;
+				assert(byte_to_read < sz);
+				assert(byte_to_read > 0);
+				first_alloc = sz;
+				continue;
+			}
+		}
+
+		if(bread == byte_to_read && !hf){
+			if(pbuf == &buff[0]){
+				index = strlen(buff);	
+				pbuf = calloc(MAX_BUF_SIZE*2,sizeof(char));  
+				if(!pbuf){
+					close(sock_fd);
+					return -1;
+				}
+				first_alloc = (MAX_BUF_SIZE * 2);
+				memcpy(pbuf,buff,strlen(buff));
+				byte_to_read = MAX_BUF_SIZE-1;
+				sz = first_alloc;
+				assert((sz - strlen(pbuf)) > byte_to_read);
+				continue;
+			}
+
+			char *new = realloc(pbuf,first_alloc += MAX_BUF_SIZE);
+			if(!new){
+				close(sock_fd);
+				return -1;
+			}
+			pbuf = new;
+			index = strlen(pbuf);
+			byte_to_read = first_alloc - index - 1;
+			continue;
+		}
+
+		/*header is compleate*/
+		char *cont_lt = NULL;
+		if((cont_lt = strstr(pbuf,"Content-Length"))){
+			cl = 1;
+			cont_lt += strlen("Content-Length: ");
+			char *end = strstr(cont_lt,"\r");
+			assert(end != NULL);
+			long lt = end - cont_lt;
+			char num[lt+1];
+			memset(num,0,lt+1);
+			strncpy(num,cont_lt,lt);
+			errno = 0;
+			long n = strtol(num,NULL,10);
+			if(errno == EINVAL){
+				/*Handle this*/	
+			}
+
+			if((int)strlen(&pbuf[ix]) == n){
+				break;
+			}else if((int)strlen(&pbuf[ix]) < n){
+				char *temp = calloc(n+1,sizeof(char));
+				if(!temp){
+					/*handle*/
+				}
+
+				memcpy(temp,&pbuf[ix],strlen(&pbuf[ix]));
+				if(&buff[0] != pbuf){
+					free(pbuf);
+					pbuf = NULL;
+				}
+
+				pbuf = temp;
+				first_alloc = n;
+				index = strlen(pbuf);
+				/* we already have part of the body */
+				byte_to_read = n - index;
+				continue;
+			}
+
+			/*TODO: is this necessery?*/
+
+			if(&buff[0] != pbuf){
+				free(pbuf);
+				pbuf = NULL;
+			}
+
+			pbuf = calloc(n+1,sizeof(char));
+			if(!pbuf){
+				/*handle*/
+
+			}
+			first_alloc = n;
+			index = 0;
+			byte_to_read = n;
+			continue;
+		}
+		if(cl){
+			if(byte_to_read - bread > 0){
+				index = strlen(pbuf);
+				byte_to_read = byte_to_read - bread;
+				continue;
+			}
+			cl = 0;
+			break;
+		}
+	}else{
+		//	debugf(pbuf);
+		if(!strstr(pbuf,"\r\n0\r\n")){
+			char *CRNL = strstr(pbuf,"\r\n");
+			if(CRNL){
+				/*make sure you have the all size data*/
+				*CRNL = ' ';
+				if(!strstr(CRNL,"\r\n")){
+					*CRNL = '\r';
+					index = strlen(pbuf);		
+					byte_to_read = sz - index -1;
+					assert(byte_to_read < sz);
+					if(byte_to_read == 0){
+						char *f = strstr(CRNL,"\r\n");
+						*f = '\0';
+						long sn = strtol(pbuf,NULL,16);
+						char *new = realloc(pbuf,sz+sn);
+						if(!new){
+							close(sock_fd);
+							return -1;
+						}
+						pbuf = new;
+						sz += sn;
+						index = strlen(pbuf);		
+						byte_to_read = sz - index -1;
+						assert(byte_to_read < sz);
+						assert(byte_to_read > 0);
+						assert((sz - strlen(pbuf)) > byte_to_read);
+						continue;
+					}
+
+					if((size_t)index > sz){
+						/*realloc*/
+						printf("you are missing a realloc\n");
+					}
+					continue;
+				}
+				/*we have all the chunked size info*/
+				*CRNL = '\r';
+				CRNL += 2;
+				long hinx =(int) (CRNL - pbuf);
+				long sz_to_realloc = read_hex_for_transfer_encoding(CRNL,&hinx);		
+				if(sz_to_realloc == 0)
+					break;
+				if(sz_to_realloc == -1){
+					/*TODO clean up?*/
+					return -1;	
+				}
+
+				char *new = realloc(pbuf,sz += sz_to_realloc);
+				if(!new){
+					close(sock_fd);
+					break;
+				}
+				pbuf  = new;
+				memset(&pbuf[strlen(pbuf)],0,sz- strlen(pbuf));
+				index = strlen(pbuf); 
+				byte_to_read = sz_to_realloc-1;
+				assert(byte_to_read < sz);
+				assert(byte_to_read > 0);
+				assert((sz - strlen(pbuf)) > byte_to_read);
+				clean_CRNL(pbuf);
+				continue;
+			}
+			index = strlen(pbuf);//strlen is not a great choince		
+			byte_to_read = sz - index -1;
+			if(byte_to_read == 0 && first_alloc > 0){
+				/*realloc*/
+				char *new = realloc(pbuf,sz += MAX_BUF_SIZE);
+				if(!new){
+					close(sock_fd);
+					break;
+				}
+				pbuf = new;
+				memset(&pbuf[strlen(pbuf)],0,sz - strlen(pbuf));
+				byte_to_read = sz - strlen(pbuf) - 1;		
+				assert(byte_to_read < sz);
+				assert(byte_to_read > 0);
+				assert((sz - strlen(pbuf)) > byte_to_read);
+			}
+			continue;
+		}
+		/*here you have all the body*/
+		tf = 0;
+		long l = 0;
+		if(&buff[0] == pbuf){
+			h_end = find_headers_end(buff, strlen(buff));
+			long res = read_hex_for_transfer_encoding(&buff[h_end],&h_end);
+			if (res == -1) {
+				/*TODO clean up?*/
+				return -1;
+			}
+			l = strlen(&buff[h_end]) + strlen(pbuf) +1;
+
+		}else{
+			l =  strlen(pbuf) + 1;
+		}
+
+		if(!body){
+			/*l already count for +1 */
+			all_data_from_the_response = calloc(l,sizeof(char));
+			if(!all_data_from_the_response){
+				close(sock_fd);
+				return -1;
 			}
 		}else{
-			if(&buff[0] == pbuf){
-				fwrite(buff,1,strlen(buff),stdout);
-			}else{
-				fwrite(pbuf,1,strlen(pbuf),stdout);
-				free(pbuf);
+			*body = calloc(l,sizeof(char));
+			if(!body){
+				close(sock_fd);
+				return -1;
 			}
 		}
 
-		int ret = 0;
-		while((ret = SSL_shutdown(ssl_client)) != 1){
-			if(ret < 0 && handle_client_IO(ssl_client,ret) == 1)
-				continue;
-
-			close(sock_fd);
-			return -1;
+		clean_CRNL(pbuf);
+		/*clear the response properly*/
+		clean_garbage(pbuf);
+		if(&buff[0] == pbuf){
+			size_t first_fragment = strlen(&buff[h_end]);
+			strncpy( body ? *body : all_data_from_the_response,&buff[h_end],first_fragment);
+			strncpy(body ? &(*body)[first_fragment] : &all_data_from_the_response[first_fragment],pbuf,strlen(pbuf));
+			free(pbuf);
+			clean_CRNL(body ? *body : all_data_from_the_response);
+		}else{
+			strncpy( body ? *body : all_data_from_the_response,pbuf,strlen(pbuf));
+			free(pbuf);
+			pbuf = NULL;
 		}
-
-	}else{
-		if(write(sock_fd,req,strlen(req)) == -1){
-			fprintf(stderr,"(%s): cannot send request to '%s'.\n",prog,URL);
-			close(sock_fd);
-			return -1;
-		}
-		if((b = read(sock_fd,buff,MAX_BUF_SIZE-1)) == -1){
-			fprintf(stderr,"(%s): cannot read from '%s'.\n",prog,URL);
-			close(sock_fd);
-			return -1;
-		}
-	
+		break;
 	}
+
+
+	int r = 0;
+	if((r = handle_client_IO(ssl_client,0)) == 1){
+		continue;
+	}else if(r == 0 || r == 2){
+		eof = 1;
+		break;
+	}
+}
+
+if(all_data_from_the_response){
+	fwrite(all_data_from_the_response,1,strlen(all_data_from_the_response),stdout);
+	free(all_data_from_the_response);
+}else if(body){
+	if(*body == NULL){
+		size_t s = strlen(pbuf);
+		*body = calloc(s+1,sizeof(char));	
+		if(!(*body)){
+			close(sock_fd);
+			return -1;
+		}
+		int inx = find_headers_end(pbuf,s);
+		if(inx == -1){
+			strncpy(*body,pbuf,s+1);
+			if(pbuf != &buff[0])
+				free(pbuf);
+		}else{
+			size_t sz = strlen(&pbuf[inx]);
+			strncpy(*body,&pbuf[inx],sz+1);
+			if(pbuf != &buff[0])
+				free(pbuf);
+		}
+	}
+}else{
+	if(&buff[0] == pbuf){
+		fwrite(buff,1,strlen(buff),stdout);
+	}else{
+		fwrite(pbuf,1,strlen(pbuf),stdout);
+		free(pbuf);
+	}
+}
+
+int ret = 0;
+while((ret = SSL_shutdown(ssl_client)) != 1){
+	if(ret < 0 && handle_client_IO(ssl_client,ret) == 1)
+		continue;
 
 	close(sock_fd);
-	
-	int index = -1;
-	if (secure && bread < MAX_BUF_SIZE)
-		index = find_headers_end(buff,bread);
-	else if (b < MAX_BUF_SIZE)
-		index = find_headers_end(buff,b);
+	return -1;
+}
 
-	if(index >= 0 && body && !(*body)){
-		size_t s = strlen(&buff[index]);
-		*body = calloc(s+1,sizeof(char));		
-		if(!(*body)){
-
-		}
-		// the plus one is to avoid a pointless warning
-		strncpy(*body,&buff[index],s+1);
-	}else if (index >= 0 && buff[0] != '\0') {
-		fprintf(stdout,"\n%s\n",buff);
-	}else{
-		fprintf(stderr,"no response where found\n");
+}else{
+	/*HTTP*/
+	if(write(sock_fd,req,strlen(req)) == -1){
+		fprintf(stderr,"(%s): cannot send request to '%s'.\n",prog,URL);
+		close(sock_fd);
+		return -1;
 	}
-	return 0;
+	if((b = read(sock_fd,buff,MAX_BUF_SIZE-1)) == -1){
+		fprintf(stderr,"(%s): cannot read from '%s'.\n",prog,URL);
+		close(sock_fd);
+		return -1;
+	}
+
+}
+
+#endif
+return 0;
 }
 
 int parse_URL(char *URL, struct Url *url)
@@ -1716,7 +1772,7 @@ static long read_hex_for_transfer_encoding(char *hex, long *h_end)
 	*h_end += strlen(++t) + 2;        
 	long n = strtol(t,NULL,16);
 	if (errno == EINVAL
-		|| errno == ERANGE) return -1;
+			|| errno == ERANGE) return -1;
 
 	if (n < 0) return -1;
 	hex[t_pos] = '\r';
@@ -1893,7 +1949,7 @@ static int split_host_port(char* hostp, struct host *h)
 
 	int size = end++ - hostp;	
 	if (size > 0xff) return -1;
-	
+
 	int alpha = 0, num = 0;
 	for(int i = 0; i < size; i++) {
 		if (hostp[i] == '.' 
@@ -1919,7 +1975,7 @@ static int split_host_port(char* hostp, struct host *h)
 		h->dom_type = DOMAIN_ADDR;
 	}
 
-	 
+
 	memcpy(h->dom,hostp,size);	
 	size_t port_size = s - (size_t)(end - hostp);
 	if (port_size > 5) return -1;
