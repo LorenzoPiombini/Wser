@@ -1121,7 +1121,7 @@ static int header_end(unsigned char *buf, size_t buf_size)
 				&& (buf)[c+3] == '\n') break;
 		c++; 
 	} 
-	return c == buf_size ? -1 : c;
+	return c;
 }
 
 int perform_http_request(char *URL, char *req, char **body, int options)
@@ -1210,7 +1210,8 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 	}
 	*(uint64_t*)response_buffer = (uint64_t) BASE_BUFFER_CLIENT_RESPONSE;
 	unsigned char *pbuf = response_buffer + 8;
-	int max_response_header_size = 1024 * 8; /* 8 kib of header*/
+
+	struct Response res = {0};
 	if(ssl_client){ /*HTTPS*/
 		/*send the request*/
 		size_t bwritten = 0;
@@ -1260,45 +1261,24 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						return -1;
 					}
 					printf("Header is \n%.*s\n",h_size,pbuf);
-					char *cl = memmem(pbuf,h_size,"Content-Length:",15);
-					if (!cl){
-						if (index > max_response_header_size
-								|| bread > max_response_header_size) {
-							free(pbuf - 8);
-							fprintf(stderr,"(%s): response to big or malformed\n",prog);
-							return -1;
-						}
-					}
-					cl += 15;
-					int n_len = 0;
-					while(*cl == ' ') cl++;
-					while (isdigit((unsigned char)cl[n_len])) n_len++;
-					char num[n_len+1];	
-					memset(num,0,n_len+1);
-					memcpy(num,cl,n_len);
 
-					// convert the number;
-					errno = 0;
-					long c_len = strtol(num,NULL,10);
-					if (c_len < 0 || (errno == EINVAL || errno == ERANGE)) {
+					/*-- PARSE HEADER RESPONSE --*/
+					if(parse_h_response(pbuf,h_size,&res) == -1){
 						free(pbuf - 8);
-						fprintf(stderr,"(%s): cannot convert Content-Length value\n",prog);
 						return -1;
 					}
-					// valid number
-					if (c_len > bread) {
-						byte_to_read = c_len - (long)bread;
-						index += bread;
-						continue;
+
+					if (c_len > (long)bread) {
+						*byte_to_read = c_len - (long)bread;
+						*index += (ssize_t)*bread;
+						return -2;
 					} else if (c_len == bread) {
-						break;
-					} else if (c_len > MAX_BUFFER_CLIENT_RESPONSE) { 
-						free(pbuf - 8);
-						fprintf(stderr,"(%s): response to big or malformed\n",prog);
+						return 0;
+						fprintf(stderr,"(%s): response too big or malformed\n",prog);
 						return -1;
 					} else if (c_len < bread && c_len + h_size + 4 == bread) {
 						index += bread;	
-						break;
+						return 0;
 					}
 				}
 			}
@@ -1400,8 +1380,11 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					/*check if we have a complete header*/
 					int h_size = 0;
 					if (!h && (h_size = header_end(pbuf,r)) == -1) {
-						if (index + bread < BASE_BUFFER_CLIENT_RESPONSE) {
-							index += bread;
+						if (index + r < BASE_BUFFER_CLIENT_RESPONSE) {
+							index += r;
+							if ((int)byte_to_read - (int)r >= 0) 
+								byte_to_read -= r;
+							else //???
 							continue;
 						} else if (index + bread > MAX_BUFFER_CLIENT_RESPONSE){
 							free(pbuf - 8);
@@ -1418,7 +1401,8 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 
 							pbuf = n + 8;
 							*(uint64_t*)(pbuf - 8) = size + BASE_BUFFER_CLIENT_RESPONSE;
-							index += bread;
+							index += r;
+							byte_to_read -= r;
 							continue;
 						}
 					}else if(!h && h_size > 0) {
@@ -1455,6 +1439,10 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 							return -1;
 						}
 						// valid number
+						if (c_len == 0) {
+							index = r;
+							break;
+						}
 						if (c_len > r) {
 							byte_to_read = c_len - (long)r;
 							index += r;

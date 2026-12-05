@@ -3,8 +3,13 @@
 
 
 #include <stdint.h>
+#include <limit.h>
+#include <errno.h>
 #include "request.h"
 #include "load.h"
+#include "http_cli.h"
+
+#define MAX_BUFFER_CLIENT_RESPONSE (1024*8)
 #define STD_PTC "HTTP/1.1"
 #define STD_LEN_PTC 9
 #define STD_LEN_HTTP2 7 
@@ -24,21 +29,24 @@
 #define OK_CREATED_POST_RESPONSE 	55 	/*00000000 00110111*/
 #define SERVER_ERROR 			32768 	/*1000 0000 0000 0000*/
 
+
+
 struct Header{
-	uint16_t status;
 	char protocol_vs[STD_LEN_PTC];
 	char reason_phrase[MIN_HEAD_FIELD];
 	char date[MIN_HEAD_FIELD];
-	uint32_t content_lenght;
 	char cont_type[MIN_HEAD_FIELD];
 	char connection[MIN_HEAD_FIELD];
 	char keep_alive[MIN_HEAD_FIELD]; /*only for HTTP 1.1*/
-	char transfer_encoding[MIN_HEAD_FIELD];
 	/*fields for OPTIONS responses*/
 	char access_control_allow_origin[MIN_HEAD_FIELD];
 	char access_control_allow_methods[MIN_HEAD_FIELD];
 	char access_control_allow_headers[MIN_HEAD_FIELD];
+	//transfer enconding type
+	uint32_t content_lenght;
 	uint32_t access_control_max_age; 
+	uint16_t status;
+	uint8_t tr_enco_type;
 };
 
 struct Body {
@@ -56,7 +64,9 @@ struct Response{
 
 
 
-
 int generate_response(struct Response *res, int status, struct Content *cont, struct Request *req,int gzip);
 void clear_response(struct Response *res);
+
+/*Wser client method*/
+int parse_h_response( char *pbuf, size_t h_size, struct Response *res);
 #endif

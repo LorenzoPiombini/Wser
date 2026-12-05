@@ -19,6 +19,7 @@ static char *month_parser(int month);
 static char *day_parser(int day);
 static char *second_parser(int second);
 static char *date_formatter();
+static int parse_h_res_status_code(char *pbuf,size_t h_size);
 
 int generate_response(struct Response *res, int status, struct Content *cont, struct Request *req,int gzip){
 	char *h = create_response_message(res,status,cont,req,gzip);
@@ -177,6 +178,100 @@ static int set_up_headers(struct Header *headers, int status, size_t body_size)
 	return 0;
 }
 
+static int parse_h_res_status_code(char *pbuf,size_t h_size)
+{
+	if (h_size < 13) return -1; 
+	if (memcmp(pbuf,"HTTP/1.1",8) != 0) return -1;
+	char *sc = pbuf + 9;
+	return (int) (sc[0] - '0') * 100 + (sc[1] - '0') * 10 + (sc[2] - '0'); 
+}
+/*
+ * @pbuf: response buffer
+ * @h_size: response header size 
+ * @res: Response
+ *
+ * */
+int parse_h_response( char *pbuf, size_t h_size, struct Response *res)
+{
+	int status_code = -1;
+	if((status_code = parse_h_res_status_code(pbuf,h_size) == -1)){
+		fprintf(stderr,"(%s): response to big or malformed\n",prog);
+		return -1;
+	}
+
+	switch(status_code){
+	default : 
+		res->header.status = (uint16_t) status_code;
+		break;
+	case 100:
+	case 101:
+	case 204:
+	case 205:
+	case 304:
+			res->header.status = (uint16_t) status_code;
+			return 0;
+	}
+	char *te = memmem(pbuf,h_size,"Transfer-Encoding:",18);
+	char *cl = memmem(pbuf,h_size,"Content-Length:",15);
+	if (!cl && !te){
+		/*it could be a legit response*/
+		if (*index > MAX_RESPONSE_HEADER_SIZE
+				|| *bread > MAX_RESPONSE_HEADER_SIZE) {
+			fprintf(stderr,"(%s): response to big or malformed\n",prog);
+			return -1;
+		}
+		return 0;
+	}
+	
+	if (cl && te) {
+		fprintf(stderr,"(%s): malformed response\n",prog);
+		return -1;
+	}
+	
+	if (te) {
+		res->header.tr_enco = 1;
+		te += 18;
+		int i = 0, comma = 0;
+		while (te[i] 
+				&& te[i] != '\r'
+				&& te[i] != '\n') {
+			if (te[i] == ',') comma = 1;
+			i++;
+		}
+		if(comma){
+			/*multiple values*/
+		}
+		if (memcmp(te,"gzip",) 
+
+	}
+	if (cl) {
+		cl += 15;
+		int n_len = 0;
+		while(*cl == ' ') cl++;
+		while (isdigit((unsigned char)cl[n_len])) n_len++;
+		char num[n_len+1];	
+		memset(num,0,n_len+1);
+		memcpy(num,cl,n_len);
+
+		// convert the number;
+		errno = 0;
+		long c_len = strtol(num,NULL,10);
+		if (c_len < 0 || (errno == EINVAL || errno == ERANGE)) {
+			fprintf(stderr,"(%s): cannot convert Content-Length value\n",prog);
+			return -1;
+		}
+
+		if (c_len > MAX_BUFFER_CLIENT_RESPONSE) { 
+			fprintf(stderr,"(%s): response too big or malformed\n",prog);
+			return -1;
+		}
+
+		res->header.content_lenght = (uint32_t)c_len;
+		return 0;
+	}
+
+	return 0;
+}
 static void set_status_and_phrase(struct Header *headers, uint16_t status)
 {
 	switch(status){
@@ -196,7 +291,6 @@ static void set_status_and_phrase(struct Header *headers, uint16_t status)
 			headers->status = status;
 			strncpy(headers->reason_phrase,"Created",50);
 			break;
-
 		case 202  :
 			headers->status = status;
 			strncpy(headers->reason_phrase,"Accepted",50);
