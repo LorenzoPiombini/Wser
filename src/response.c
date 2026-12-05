@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <ctype.h>
 #include "response.h"
 #include "default.h"
 
@@ -173,7 +174,7 @@ static int set_up_headers(struct Header *headers, int status, size_t body_size)
 		strncpy(headers->connection,"close",50);
 	}
 
-	if (body_size > 0) headers->content_lenght = body_size;
+	if (body_size > 0) headers->content_length = body_size;
 
 	return 0;
 }
@@ -191,37 +192,34 @@ static int parse_h_res_status_code(char *pbuf,size_t h_size)
  * @res: Response
  *
  * */
-int parse_h_response( char *pbuf, size_t h_size, struct Response *res)
+int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 {
+	if (h_size > MAX_RESPONSE_HEADER_SIZE) {
+		fprintf(stderr,"(%s): response to big or malformed\n",prog);
+		return -1;
+	}
+
 	int status_code = -1;
-	if((status_code = parse_h_res_status_code(pbuf,h_size) == -1)){
+	if((status_code = parse_h_res_status_code((char*)pbuf,h_size) == -1)){
 		fprintf(stderr,"(%s): response to big or malformed\n",prog);
 		return -1;
 	}
 
 	switch(status_code){
 	default : 
-		res->header.status = (uint16_t) status_code;
+		res->headers.status = (uint16_t) status_code;
 		break;
 	case 100:
 	case 101:
 	case 204:
 	case 205:
 	case 304:
-			res->header.status = (uint16_t) status_code;
+			res->headers.status = (uint16_t) status_code;
 			return 0;
 	}
 	char *te = memmem(pbuf,h_size,"Transfer-Encoding:",18);
 	char *cl = memmem(pbuf,h_size,"Content-Length:",15);
-	if (!cl && !te){
-		/*it could be a legit response*/
-		if (*index > MAX_RESPONSE_HEADER_SIZE
-				|| *bread > MAX_RESPONSE_HEADER_SIZE) {
-			fprintf(stderr,"(%s): response to big or malformed\n",prog);
-			return -1;
-		}
-		return 0;
-	}
+	if (!cl && !te) return 0;
 	
 	if (cl && te) {
 		fprintf(stderr,"(%s): malformed response\n",prog);
@@ -229,9 +227,10 @@ int parse_h_response( char *pbuf, size_t h_size, struct Response *res)
 	}
 	
 	if (te) {
-		res->header.tr_enco = 1;
+		res->headers.tr_enco_type |= 0x01;
 		te += 18;
 		int i = 0, comma = 0;
+		if(*te == ' ') te++;
 		while (te[i] 
 				&& te[i] != '\r'
 				&& te[i] != '\n') {
@@ -241,9 +240,19 @@ int parse_h_response( char *pbuf, size_t h_size, struct Response *res)
 		if(comma){
 			/*multiple values*/
 		}
-		if (memcmp(te,"gzip",) 
-
+		if (memcmp(te,"gzip",i) == 0) {
+			res->headers.tr_enco_type |= TE_GZIP;
+			return 0;
+		}
+		if (memcmp(te,"chunked",i) == 0) {
+			res->headers.tr_enco_type |= TE_CHUNKED;
+			return 0;
+		}
+		// we do not support other transfer encoding
+		fprintf(stderr,"(%s) transfer encoding type not supported\n",prog);
+		return -1;	
 	}
+
 	if (cl) {
 		cl += 15;
 		int n_len = 0;
@@ -266,7 +275,7 @@ int parse_h_response( char *pbuf, size_t h_size, struct Response *res)
 			return -1;
 		}
 
-		res->header.content_lenght = (uint32_t)c_len;
+		res->headers.content_length = (uint32_t)c_len;
 		return 0;
 	}
 

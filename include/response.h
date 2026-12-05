@@ -3,13 +3,12 @@
 
 
 #include <stdint.h>
-#include <limit.h>
 #include <errno.h>
 #include "request.h"
 #include "load.h"
 #include "http_cli.h"
 
-#define MAX_BUFFER_CLIENT_RESPONSE (1024*8)
+#define MAX_RESPONSE_HEADER_SIZE (1024*8)
 #define STD_PTC "HTTP/1.1"
 #define STD_LEN_PTC 9
 #define STD_LEN_HTTP2 7 
@@ -30,6 +29,8 @@
 #define SERVER_ERROR 			32768 	/*1000 0000 0000 0000*/
 
 
+#define BASE_BUFFER_CLIENT_RESPONSE 1024*64 /*64 Kib*/
+#define MAX_BUFFER_CLIENT_RESPONSE 1024*1000*16 /*16Mib*/
 
 struct Header{
 	char protocol_vs[STD_LEN_PTC];
@@ -42,10 +43,10 @@ struct Header{
 	char access_control_allow_origin[MIN_HEAD_FIELD];
 	char access_control_allow_methods[MIN_HEAD_FIELD];
 	char access_control_allow_headers[MIN_HEAD_FIELD];
-	//transfer enconding type
-	uint32_t content_lenght;
+	uint32_t content_length;
 	uint32_t access_control_max_age; 
 	uint16_t status;
+	//transfer enconding type 0 == there is no transfer-encoding
 	uint8_t tr_enco_type;
 };
 
@@ -68,5 +69,5 @@ int generate_response(struct Response *res, int status, struct Content *cont, st
 void clear_response(struct Response *res);
 
 /*Wser client method*/
-int parse_h_response( char *pbuf, size_t h_size, struct Response *res);
+int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res);
 #endif

@@ -18,11 +18,11 @@ enum chunk_state{
 };
 
 enum tran_en_type {
-	NONE =		0x01,
-	GZIP =		0x01,
-	CHUNKED =	0x02,
-	COMPRESS =	0x04,
-	DEFLATE =	0x08,
+	TE_NONE =		0x01,
+	TE_GZIP =		0x01,
+	TE_CHUNKED =	0x02,
+	TE_COMPRESS =	0x03,
+	TE_DEFLATE =	0x08,
 };
 
 struct Chunck_parser{
@@ -33,4 +33,5 @@ struct Chunck_parser{
 };
 
 
+int perform_http_request(char *URL, char *req, char **body,int options);
 #endif
