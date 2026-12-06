@@ -33,9 +33,6 @@ SSL *ssl_client = NULL;
 
 static char prog[] = "wser";
 
-static long read_hex_for_transfer_encoding(char *, long *);
-static void clean_CRNL(char *str);
-static void clean_garbage(char *str);
 static void debugf(char *fmt);
 
 static int send_all(int fd, unsigned char *buf, int len,int delay);
@@ -1171,66 +1168,6 @@ int wait_for_activity(SSL *ssl, int w_r)
 	int n;
 	do { n = monitor_events(-1); } while(n == MONITOR_INTERRUPTED);
 	return n;
-}
-
-static long read_hex_for_transfer_encoding(char *hex, long *h_end)
-{
-	char *t = strstr(hex,"\r\n");
-	if (!t) return -1;
-
-	int t_pos = (int)(t - hex);
-	*t = '\0';
-	t--;
-	while(*t != '\0' && *t != '\r' && *t != '\n'){ 
-		t--; 
-	}
-
-	errno = 0;
-	*h_end += strlen(++t) + 2;        
-	long n = strtol(t,NULL,16);
-	if (errno == EINVAL
-			|| errno == ERANGE) return -1;
-
-	if (n < 0) return -1;
-	hex[t_pos] = '\r';
-	return  n;
-}
-
-static void clean_CRNL(char *str)
-{
-	char *n = NULL;
-	int c = 0;
-	while((n = strstr(str,"\r\n"))){
-		if(c == 2) return;
-		*n = ' ';
-		n++;
-		*n = ' ';	
-		c++;
-	}
-}
-static void clean_garbage(char *str)
-{
-	char *space = NULL;
-	while(( space = strstr(str, "  "))){
-		int start = space - str;
-		space += 2;
-		while(*space != ' ') space++;
-
-
-		int end = ++space - str;
-		if((end - start) > 8)
-			return;
-
-		size_t s = strlen(&str[end+1]);
-		char cpy[s+1];
-		memset(cpy,0,s+1);
-		strncpy(cpy,&str[end+1],s);
-		strncpy(&str[start],cpy,s);
-		str[start + s]= '\0';
-		int trailing = strlen(&str[start+s+1]);
-		if(trailing > 0)
-			memset(&str[start + s],0,trailing);
-	}
 }
 
 int req_builder(int method, char *urlstr, char *format_str, char *req, int length,int mode)
