@@ -48,6 +48,7 @@ struct Header{
 	uint16_t status;
 	//transfer enconding type 0 == there is no transfer-encoding
 	uint8_t tr_enco_type;
+	int h_size;
 };
 
 struct Body {

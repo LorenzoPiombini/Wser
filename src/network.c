@@ -1161,13 +1161,7 @@ int handle_client_IO(SSL *ssl, int ret)
 int wait_for_activity(SSL *ssl, int w_r)
 {
 	int fd = SSL_get_fd(ssl);
-	if(start_monitor(fd) == -1)
-		return -1;
-
-	modify_monitor_event(fd,w_r ? EPOLLOUT : EPOLLIN);
-	int n;
-	do { n = monitor_events(-1); } while(n == MONITOR_INTERRUPTED);
-	return n;
+	return wait_for_sock(fd,w_r ? POLLOUT : POLLIN,4000);
 }
 
 int req_builder(int method, char *urlstr, char *format_str, char *req, int length,int mode)

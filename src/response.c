@@ -184,7 +184,8 @@ static int parse_h_res_status_code(char *pbuf,size_t h_size)
 	if (h_size < 13) return -1; 
 	if (memcmp(pbuf,"HTTP/1.1",8) != 0) return -1;
 	char *sc = pbuf + 9;
-	return (int) (sc[0] - '0') * 100 + (sc[1] - '0') * 10 + (sc[2] - '0'); 
+	int a = (sc[0] - '0') * 100 + (sc[1] - '0') * 10 + (sc[2] - '0'); 
+	return a; 
 }
 /*
  * @pbuf: response buffer
@@ -194,13 +195,18 @@ static int parse_h_res_status_code(char *pbuf,size_t h_size)
  * */
 int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 {
+	char cl_name[] = "Content-Length:";
+	char te_name[] = "Transfer-Encoding:";
+	char gz_name[] = "gzip";
+	char ck_name[] = "chunked";
+
 	if (h_size > MAX_RESPONSE_HEADER_SIZE) {
 		fprintf(stderr,"(%s): response to big or malformed\n",prog);
 		return -1;
 	}
 
 	int status_code = -1;
-	if((status_code = parse_h_res_status_code((char*)pbuf,h_size) == -1)){
+	if((status_code = parse_h_res_status_code((char*)pbuf,h_size)) == -1){
 		fprintf(stderr,"(%s): response to big or malformed\n",prog);
 		return -1;
 	}
@@ -217,8 +223,10 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 			res->headers.status = (uint16_t) status_code;
 			return 0;
 	}
-	char *te = memmem(pbuf,h_size,"Transfer-Encoding:",18);
-	char *cl = memmem(pbuf,h_size,"Content-Length:",15);
+
+	res->headers.h_size = h_size;
+	char *te = memmem(pbuf,h_size,te_name,sizeof(te_name)-1);
+	char *cl = memmem(pbuf,h_size,cl_name,sizeof(cl_name)-1);
 	if (!cl && !te) return 0;
 	
 	if (cl && te) {
@@ -240,11 +248,13 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 		if(comma){
 			/*multiple values*/
 		}
-		if (memcmp(te,"gzip",i) == 0) {
+		if ((size_t)i == sizeof(gz_name)-1
+				&& memcmp(te,"gzip",i) == 0) {
 			res->headers.tr_enco_type |= TE_GZIP;
 			return 0;
 		}
-		if (memcmp(te,"chunked",i) == 0) {
+		if ((size_t)i == sizeof(ck_name) -1
+				&& memcmp(te,"chunked",i) == 0) {
 			res->headers.tr_enco_type |= TE_CHUNKED;
 			return 0;
 		}

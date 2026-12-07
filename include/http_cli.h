@@ -17,12 +17,16 @@ enum chunk_state{
 	CHUNK_DONE
 };
 
+
+#define GET_SUPPORTED_TE(n) (((uint32_t)n) & 0x03)
+#define IS_TE_GZIP(n) (((uint32_t)n) & 0x01)
+
 enum tran_en_type {
-	TE_NONE =		0x01,
+	TE_NONE =		0x00,
 	TE_GZIP =		0x01,
 	TE_CHUNKED =	0x02,
-	TE_COMPRESS =	0x03,
-	TE_DEFLATE =	0x08,
+	TE_COMPRESS =	0x04, // not supported
+	TE_DEFLATE =	0x08  // not supported
 };
 
 struct Chunck_parser{

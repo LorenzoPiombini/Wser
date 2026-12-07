@@ -150,17 +150,25 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						break;
 					}
 
-					if ((size_t)res.headers.content_length > bread) {
-						byte_to_read = (size_t)res.headers.content_length -bread;
-						index += (ssize_t)bread;
-						continue;
-					} else if (res.headers.content_length == bread) {
-						index += bread;
-						break;
-					} else if ((ssize_t)res.headers.content_length < bread 
+					if (res.headers.content_length){
+						if ((size_t)res.headers.content_length > bread) {
+							byte_to_read = (size_t)res.headers.content_length -(bread - (res.headers.h_size+4));
+							index += (ssize_t)bread;
+							continue;
+						} else if (res.headers.content_length == bread) {
+							index += bread;
+							break;
+						} else if ((ssize_t)res.headers.content_length < bread 
 								&& res.headers.content_length + h_size + 4 == bread) {
-						index += bread;	
-						break;
+							index += bread;	
+							break;
+						}
+					} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type) 
+								&& IS_TE_GZIP(res.headers.tr_enco_type)) {
+						/*TODO GZIP chunked*/
+					} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type)){
+						/*regular chunked encoding*/
+
 					}
 				}
 			}
@@ -189,7 +197,25 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 				assert(byte_to_read != SIZE_MAX);
 				continue;
 			} else if( r == 0 || r == 2){
-				break;
+				if (bread == byte_to_read) break;
+				if (bread < byte_to_read){
+					index += bread;
+					byte_to_read -= bread;
+					uint64_t size = *(uint64_t*)(pbuf - 8);
+					if ((uint64_t)(index + byte_to_read) >= size) {
+
+						unsigned char *n = realloc(pbuf - 8,8 + size + BASE_BUFFER_CLIENT_RESPONSE );
+						if (!n) {
+							fprintf(stderr,"(%s): not enough memory, aborting...",prog);
+							free((unsigned char *)pbuf - 8);
+							return -1;
+						}
+
+						pbuf = n + 8;
+						*(uint64_t*)(pbuf - 8) = size + BASE_BUFFER_CLIENT_RESPONSE;
+					}
+					continue;
+				}
 			} else {
 				free(pbuf - 8);
 				return -1;
@@ -327,6 +353,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 	/*here we have the response*/
 
 	printf("recieved %ld bytes in the response\n",index ? index : (ssize_t)bread);
+	printf("content:\n%s",&pbuf[res.headers.h_size+4]);
 	free(pbuf - 8);
 	return -1;
 
@@ -338,9 +365,9 @@ static int header_end(unsigned char *buf, size_t buf_size)
 	if (buf_size < 4) return -1;
 	ssize_t c = -1; 
 	while (c < (ssize_t)buf_size){ 
-		
-		if (((size_t)c + 4) < buf_size 
-			&& (buf)[c] == '\r'
+		if (((size_t)c + 4) > buf_size) return -1;
+
+		if ((buf)[c] == '\r'
 				&& (buf)[c+1] == '\n'
 				&& (buf)[c+2] == '\r'
 				&& (buf)[c+3] == '\n') break;

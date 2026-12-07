@@ -301,7 +301,7 @@ int decode_json_escape(const char* src, size_t slen,char *dst,size_t dlen)
 			case 'u': 	
 			{
 				int r = 0;
-				if ((r = encode_json_unicode((const uint8_t*)&src[k+1],&dst[j],slen - (k+1),dlen - j)) == -1) return -1;
+				if ((r = encode_json_unicode((const uint8_t*)&src[k+1],(uint8_t*)&dst[j],slen - (k+1),dlen - j)) == -1) return -1;
 				j += r;
 				i += 5;
 				break;
@@ -331,7 +331,7 @@ int encode_json_unicode(const uint8_t *src, uint8_t *dst,size_t slen,size_t dlen
 
 	/*convert the unicode point from json to hex*/	
 	errno = 0;
-	long hex = strtol(bridge,NULL,16);
+	long hex = strtol((const char*)bridge,NULL,16);
 	if(errno == ERANGE || errno == EINVAL) return -1;
 		
 	if(hex <= 0x7F){
