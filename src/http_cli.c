@@ -144,6 +144,11 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type)){
 						// Transfer-encoding
 						continue;
+					}else{
+					//	if we reach here it means content lenght is 0 or absent,
+					//	and is not even Transfer enconding scenario
+					//  header is all we got.
+						break;
 					}
 				}
 
