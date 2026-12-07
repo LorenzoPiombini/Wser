@@ -36,6 +36,9 @@ struct Chunck_parser{
 	size_t parsed;
 };
 
+struct http_state_m {
+	enum body_mode body;
+};
 
 int perform_http_request(char *URL, char *req, char **body,int options);
 #endif
