@@ -112,16 +112,16 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 		}
 
 		/*read the response*/
-		size_t byte_to_read = MAX_BUFFER_CLIENT_RESPONSE;
+		size_t byte_to_read = BASE_BUFFER_CLIENT_RESPONSE;
 		int ret = 0, h = 0, h_size = 0;
 		for(;;) {
 			ret = SSL_read_ex(ssl_client,pbuf + consumed,byte_to_read,&bread);
 			if(ret == 1) {
 				// check for header
+				consumed += bread;
 				if(!h){
-					h_size = header_end(pbuf,bread);
+					h_size = header_end(pbuf,consumed);
 					if (h_size == -1) {
-						consumed += bread;
 						bread = 0;
 						continue;
 					}
@@ -131,18 +131,34 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						free(pbuf - 8);
 						return -1;
 					}
+
 					//response now should have all the data
 					//that we need to successfully parse the message
+					if (res.headers.content_length 
+							&& GET_SUPPORTED_TE(res.headers.tr_enco_type)){
+						free(pbuf - 8);
+						return -1;
+					}
 					if (res.headers.content_length){
-						consumed += bread;
-						byte_to_read = res.headers.content_length;
-						state.body = BODY_TILL_CLOSE;
-						bread = 0;
+						state.body = BODY_FIXED_LENGTH;
+					} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type)){
+						// Transfer-encoding
 						continue;
 					}
 				}
-				consumed += bread;
-				byte_to_read -= bread;
+
+				if (state.body == BODY_FIXED_LENGTH) {
+					size_t body_offt = res.headers.h_size + 4;
+					size_t body_recieved = consumed - body_offt;
+					if (body_recieved == res.headers.content_length) break;
+					if (state.body == BODY_FIXED_LENGTH
+							&& body_recieved > res.headers.content_length) {
+						free(pbuf - 8);
+						return -1;
+					}
+
+					byte_to_read = res.headers.content_length - body_recieved;
+				}
 				bread = 0;
 				// make room if needed
 				uint64_t size = *(uint64_t*)(pbuf - 8); 
@@ -158,7 +174,8 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 			}
 
 			if (ret == 0 
-					&& state.body == BODY_TILL_CLOSE
+					&& (state.body == BODY_TILL_CLOSE
+						|| state.body == BODY_FIXED_LENGTH)
 					&& (consumed - (res.headers.h_size + 4)) 
 					== res.headers.content_length) break;
 
