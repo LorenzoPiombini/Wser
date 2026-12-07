@@ -121,13 +121,12 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 				consumed += bread;
 				byte_to_read -= bread;
 				if(!h){
-					if (consumed > MAX_RESPONSE_HEADER_SIZE) {
-						free(pbuf - 8);
-						return -1;
-					}
 					h_size = header_end(pbuf,consumed);
 					if (h_size == -1) {
-						bread = 0;
+						if (consumed > MAX_RESPONSE_HEADER_SIZE) {
+							free(pbuf - 8);
+							return -1;
+						}
 						continue;
 					}
 
@@ -137,20 +136,14 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						return -1;
 					}
 
-					//response now should have all the data
-					//that we need to successfully parse the message
-					if (res.headers.content_length 
-							&& GET_SUPPORTED_TE(res.headers.tr_enco_type)){
-						free(pbuf - 8);
-						return -1;
-					}
-					if (res.headers.content_length){
+					if (res.headers.content_length >= 0){
 						state.body = BODY_FIXED_LENGTH;
 					} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type)){
 						// Transfer-encoding
 						continue;
 					}else{
-					//	if we reach here it means content lenght is 0 or absent,
+						state.body = BODY_TILL_CLOSE;
+					//	if we reach here it means content lenght is absent,
 					//	and is not even Transfer enconding scenario
 					//  header is all we got.
 						break;
@@ -160,17 +153,20 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 				if (state.body == BODY_FIXED_LENGTH) {
 					size_t body_offt = res.headers.h_size + 4;
 					size_t body_recieved = consumed - body_offt;
-					if (body_recieved == res.headers.content_length) break;
+					if (body_recieved == (size_t)res.headers.content_length) break;
 					if (state.body == BODY_FIXED_LENGTH
-							&& body_recieved > res.headers.content_length) {
+							&& body_recieved > (size_t)res.headers.content_length) {
 						free(pbuf - 8);
 						return -1;
 					}
 
-					byte_to_read = res.headers.content_length - body_recieved;
+					if (res.headers.content_length - body_recieved > 0)
+						byte_to_read = res.headers.content_length - body_recieved;
+					bread = 0;
+				} else {
+					if (byte_to_read - bread > 0 ) byte_to_read -= bread;
+					bread = 0;
 				}
-				byte_to_read -= bread;
-				bread = 0;
 				// make room if needed
 				uint64_t size = *(uint64_t*)(pbuf - 8); 
 				if((uint64_t)(consumed + byte_to_read) > size){ 
@@ -186,9 +182,16 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 
 			if (ret == 0 
 					&& (state.body == BODY_TILL_CLOSE
-						|| state.body == BODY_FIXED_LENGTH)
-					&& (consumed - (res.headers.h_size + 4)) 
-					== res.headers.content_length) break;
+						|| state.body == BODY_FIXED_LENGTH)){
+				if (state.body == BODY_FIXED_LENGTH){
+
+					size_t body_offt = res.headers.h_size + 4;
+					if (consumed - body_offt 
+							< (size_t)res.headers.content_length) continue;
+				}
+					
+					break;
+			}
 
 			int r = handle_client_IO(ssl_client,ret); 
 			if (r == 1){
@@ -212,7 +215,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 			} else {
 				printf(	"in here\n"
 						"consumed is %ld\n"
-						"C-L is %u\n"
+						"C-L is %ld\n"
 						"r = %d\n",consumed,
 						res.headers.content_length,
 						r);

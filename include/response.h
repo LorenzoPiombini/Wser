@@ -43,7 +43,7 @@ struct Header{
 	char access_control_allow_origin[MIN_HEAD_FIELD];
 	char access_control_allow_methods[MIN_HEAD_FIELD];
 	char access_control_allow_headers[MIN_HEAD_FIELD];
-	uint32_t content_length;
+	long content_length;
 	uint32_t access_control_max_age; 
 	uint16_t status;
 	//transfer enconding type 0 == there is no transfer-encoding

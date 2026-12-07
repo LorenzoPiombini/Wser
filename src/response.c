@@ -232,9 +232,12 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 	if(te && te_small) return -1;
 
 	char *cl = memmem(pbuf,h_size,cl_name,sizeof(cl_name)-1);
-	char *cl_small = memmem(pbuf,h_size,cl_name,sizeof(cl_name)-1);
+	char *cl_small = memmem(pbuf,h_size,cl_name_sm,sizeof(cl_name)-1);
 	if (cl && cl_small) return -1;
-	if (!cl && !te) return 0;
+	if (!cl && !te){
+		res->headers.content_length = -1;
+		return 0;
+	}
 	
 	if ((cl && te)
 			|| (cl && te_small)
@@ -245,6 +248,7 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 	}
 	if (te || te_small) {
 		res->headers.tr_enco_type |= 0x01;
+		res->headers.content_length = -1;
 		int i = 0, comma = 0;
 		if (te) {
 			te += 18;
@@ -292,7 +296,6 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 			// if the header is valid
 			char *other_cl = memmem(cl,h_size,cl_name,sizeof(cl_name)-1);
 			if(other_cl) return -1;
-			int n_len = 0;
 			while (*cl == ' ') cl++;
 			while (isdigit((unsigned char)cl[n_len])) n_len++;
 			if (cl[n_len] != ' ' 
@@ -313,7 +316,7 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 		}
 		char num[n_len+1];	
 		memset(num,0,n_len+1);
-		memcpy(num,cl,n_len);
+		memcpy(num,cl ? cl : cl_small,n_len);
 
 		// convert the number;
 		errno = 0;
