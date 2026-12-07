@@ -123,6 +123,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 				if(!h){
 					h_size = header_end(pbuf,consumed);
 					if (h_size == -1) {
+						bread = 0;
 						if (consumed > MAX_RESPONSE_HEADER_SIZE) {
 							free(pbuf - 8);
 							return -1;
@@ -180,7 +181,8 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 				continue;
 			}
 
-			if (ret == 0 
+			int r = handle_client_IO(ssl_client,ret); 
+			if (r == 0 
 					&& (state.body == BODY_TILL_CLOSE
 						|| state.body == BODY_FIXED_LENGTH)){
 				if (state.body == BODY_FIXED_LENGTH){
@@ -193,7 +195,6 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					break;
 			}
 
-			int r = handle_client_IO(ssl_client,ret); 
 			if (r == 1){
 				consumed += bread;
 				byte_to_read -= bread;
