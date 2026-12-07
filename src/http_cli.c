@@ -92,7 +92,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 	size_t bread = 0;
 	unsigned char *response_buffer = calloc(1,8+BASE_BUFFER_CLIENT_RESPONSE);
 	if (!response_buffer) {
-		fprintf(stderr,"(%s): not enough memory to perfom the requesti\n",prog);
+		fprintf(stderr,"(%s): not enough memory to perfom the request\n",prog);
 		return -1;
 	}
 	*(uint64_t*)response_buffer = (uint64_t) BASE_BUFFER_CLIENT_RESPONSE;
@@ -122,6 +122,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					h_size = header_end(pbuf,bread);
 					if (h_size == -1) {
 						consumed += bread;
+						bread = 0;
 						continue;
 					}
 
@@ -136,27 +137,22 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						consumed += bread;
 						byte_to_read = res.headers.content_length;
 						state.body = BODY_TILL_CLOSE;
+						bread = 0;
 						continue;
 					}
 				}
 				consumed += bread;
+				byte_to_read -= bread;
+				bread = 0;
 				// make room if needed
 				uint64_t size = *(uint64_t*)(pbuf - 8); 
-				if((uint64_t)(consumed + bread) > size){
-					if (consumed + bread > MAX_BUFFER_CLIENT_RESPONSE) {
+				if((uint64_t)(consumed + byte_to_read) > size){ 
+					if (consumed + byte_to_read > MAX_BUFFER_CLIENT_RESPONSE) {
 						free(pbuf - 8);
 						fprintf(stderr,"(%s): response is bigger than 16Mib.\n",prog);
 						return -1;
 					}
-					unsigned char *n = realloc(pbuf - 8,8 + size + BASE_BUFFER_CLIENT_RESPONSE );
-					if (!n) {
-						fprintf(stderr,"(%s): not enough memory, aborting...",prog);
-						free((unsigned char *)pbuf - 8);
-						return -1;
-					}
-
-					pbuf = n + 8;
-					*(uint64_t*)(pbuf - 8) = size + BASE_BUFFER_CLIENT_RESPONSE;
+					goto mem;
 				}
 				continue;
 			}
@@ -169,24 +165,11 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 			int r = handle_client_IO(ssl_client,ret); 
 			if (r == 1){
 				consumed += bread;
+				byte_to_read -= bread;
+				bread = 0;
 				// make room if needed
 				uint64_t size = *(uint64_t*)(pbuf - 8); 
-				if((uint64_t)(consumed + bread) > size){
-					if (consumed + bread > MAX_BUFFER_CLIENT_RESPONSE) {
-						free(pbuf - 8);
-						fprintf(stderr,"(%s): response is bigger than 16Mib.\n",prog);
-						return -1;
-					}
-					unsigned char *n = realloc(pbuf - 8,8 + size + BASE_BUFFER_CLIENT_RESPONSE );
-					if (!n) {
-						fprintf(stderr,"(%s): not enough memory, aborting...",prog);
-						free((unsigned char *)pbuf - 8);
-						return -1;
-					}
-
-					pbuf = n + 8;
-					*(uint64_t*)(pbuf - 8) = size + BASE_BUFFER_CLIENT_RESPONSE;
-				}
+				if((uint64_t)(consumed + bread) > size) goto mem;
 				continue;
 			}
 			if(r == 2){
@@ -195,18 +178,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					consumed += bread;
 					byte_to_read -= bread;
 					uint64_t size = *(uint64_t*)(pbuf - 8);
-					if ((uint64_t)(consumed + byte_to_read) >= size) {
-
-						unsigned char *n = realloc(pbuf - 8,8 + size + BASE_BUFFER_CLIENT_RESPONSE );
-						if (!n) {
-							fprintf(stderr,"(%s): not enough memory, aborting...",prog);
-							free((unsigned char *)pbuf - 8);
-							return -1;
-						}
-
-						pbuf = n + 8;
-						*(uint64_t*)(pbuf - 8) = size + BASE_BUFFER_CLIENT_RESPONSE;
-					}
+					if ((uint64_t)(consumed + byte_to_read) >= size) goto mem;
 					continue;
 				}
 			} else {
@@ -220,6 +192,18 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 				free(pbuf - 8);
 				return -1;
 			}
+mem:
+				uint64_t size = *(uint64_t*)(pbuf - 8);
+				unsigned char *n = realloc(pbuf - 8,8 + size + byte_to_read);
+				if (!n) {
+					fprintf(stderr,"(%s): not enough memory, aborting...",prog);
+					free((unsigned char *)pbuf - 8);
+					return -1;
+				}
+
+				pbuf = n + 8;
+				*(uint64_t*)(pbuf - 8) = size + byte_to_read;
+				continue;
 		}
 	} else {/*HTTP*/
 		ssize_t r = 0;
