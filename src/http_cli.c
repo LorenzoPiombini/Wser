@@ -144,10 +144,10 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						continue;
 					}else{
 						state.body = BODY_TILL_CLOSE;
+						continue;
 					//	if we reach here it means content lenght is absent,
 					//	and is not even Transfer enconding scenario
 					//  header is all we got.
-						break;
 					}
 				}
 
