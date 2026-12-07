@@ -234,7 +234,8 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 	char *cl = memmem(pbuf,h_size,cl_name,sizeof(cl_name)-1);
 	char *cl_small = memmem(pbuf,h_size,cl_name_sm,sizeof(cl_name)-1);
 	if (cl && cl_small) return -1;
-	if (!cl && !te){
+	if ((!cl && !te)
+			&& (!cl_small && !te_small)){
 		res->headers.content_length = -1;
 		return 0;
 	}
@@ -294,24 +295,26 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 			cl += 15;
 			// look for other istance in the header to see 
 			// if the header is valid
-			char *other_cl = memmem(cl,h_size,cl_name,sizeof(cl_name)-1);
+			int remain_h = h_size - ((unsigned char*)cl - pbuf);
+			char *other_cl = memmem(cl,remain_h,cl_name,sizeof(cl_name)-1);
 			if(other_cl) return -1;
 			while (*cl == ' ') cl++;
-			while (isdigit((unsigned char)cl[n_len])) n_len++;
-			if (cl[n_len] != ' ' 
-					&& (cl[n_len] != '\r')) return -1;
+			while (isxdigit((unsigned char)cl[n_len])) n_len++;
+			while (cl[n_len] ==  ' ') n_len++;
+			if (cl[n_len] != '\r' && cl[n_len + 1] != '\n') return -1;
 
 		} else if (cl_small){
 			cl_small += 15;
 			// look for other istance in the header to see 
 			// if the header is valid
-			char *other_cl_small = memmem(cl_small,h_size,cl_name_sm,sizeof(cl_name_sm)-1);
+			int remain_h = h_size - ((unsigned char*)cl_small - pbuf);
+			char *other_cl_small = memmem(cl_small,remain_h,cl_name_sm,sizeof(cl_name_sm)-1);
 			if (other_cl_small) return -1;
 
 			while (*cl_small == ' ') cl_small++;
-			while (isdigit((unsigned char)cl_small[n_len])) n_len++;
-			if (cl_small[n_len] != ' ' 
-					&& (cl_small[n_len] != '\r')) return -1;
+			while (isxdigit((unsigned char)cl_small[n_len])) n_len++;
+			while (isspace((unsigned char)cl_small[n_len])) n_len++;
+			if (cl_small[n_len] != '\r' && cl_small[n_len + 1] != '\n') return -1;
 
 		}
 		char num[n_len+1];	
