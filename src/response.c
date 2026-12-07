@@ -196,7 +196,9 @@ static int parse_h_res_status_code(char *pbuf,size_t h_size)
 int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 {
 	char cl_name[] = "Content-Length:";
+	char cl_name_sm[] = "content-length:";
 	char te_name[] = "Transfer-Encoding:";
+	char te_name_sm[] = "transfer-encoding:";
 	char gz_name[] = "gzip";
 	char ck_name[] = "chunked";
 
@@ -226,27 +228,46 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 
 	res->headers.h_size = h_size;
 	char *te = memmem(pbuf,h_size,te_name,sizeof(te_name)-1);
+	char *te_small = memmem(pbuf,h_size,te_name_sm,sizeof(te_name_sm)-1);
+	if(te && te_small) return -1;
+
 	char *cl = memmem(pbuf,h_size,cl_name,sizeof(cl_name)-1);
+	char *cl_small = memmem(pbuf,h_size,cl_name,sizeof(cl_name)-1);
+	if (cl && cl_small) return -1;
 	if (!cl && !te) return 0;
 	
-	if (cl && te) {
+	if ((cl && te)
+			|| (cl && te_small)
+			|| (cl_small && te_small)
+			|| (cl_small && te)) {
 		fprintf(stderr,"(%s): malformed response\n",prog);
 		return -1;
 	}
-	
-	if (te) {
+	if (te || te_small) {
 		res->headers.tr_enco_type |= 0x01;
-		te += 18;
 		int i = 0, comma = 0;
-		if(*te == ' ') te++;
-		while (te[i] 
-				&& te[i] != '\r'
-				&& te[i] != '\n') {
-			if (te[i] == ',') comma = 1;
-			i++;
+		if (te) {
+			te += 18;
+			if (*te == ' ') te++;
+			while (te[i] 
+					&& te[i] != '\r'
+					&& te[i] != '\n') {
+				if (te[i] == ',') comma = 1;
+				i++;
+			}
+		} else if (te_small){
+			te_small += 18;
+			if (*te_small == ' ') te_small++;
+			while (te_small[i] 
+					&& te_small[i] != '\r'
+					&& te_small[i] != '\n') {
+				if (te_small[i] == ',') comma = 1;
+				i++;
+			}
 		}
 		if(comma){
-			/*multiple values*/
+			
+			/*TODO multiple values*/
 		}
 		if ((size_t)i == sizeof(gz_name)-1
 				&& memcmp(te,"gzip",i) == 0) {
@@ -263,11 +284,33 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 		return -1;	
 	}
 
-	if (cl) {
-		cl += 15;
+	if (cl || cl_small) {
 		int n_len = 0;
-		while(*cl == ' ') cl++;
-		while (isdigit((unsigned char)cl[n_len])) n_len++;
+		if(cl){
+			cl += 15;
+			// look for other istance in the header to see 
+			// if the header is valid
+			char *other_cl = memmem(cl,h_size,cl_name,sizeof(cl_name)-1);
+			if(other_cl) return -1;
+			int n_len = 0;
+			while (*cl == ' ') cl++;
+			while (isdigit((unsigned char)cl[n_len])) n_len++;
+			if (cl[n_len] != ' ' 
+					&& (cl[n_len] != '\r')) return -1;
+
+		} else if (cl_small){
+			cl_small += 15;
+			// look for other istance in the header to see 
+			// if the header is valid
+			char *other_cl_small = memmem(cl_small,h_size,cl_name_sm,sizeof(cl_name_sm)-1);
+			if (other_cl_small) return -1;
+
+			while (*cl_small == ' ') cl_small++;
+			while (isdigit((unsigned char)cl_small[n_len])) n_len++;
+			if (cl_small[n_len] != ' ' 
+					&& (cl_small[n_len] != '\r')) return -1;
+
+		}
 		char num[n_len+1];	
 		memset(num,0,n_len+1);
 		memcpy(num,cl,n_len);
@@ -279,7 +322,6 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 			fprintf(stderr,"(%s): cannot convert Content-Length value\n",prog);
 			return -1;
 		}
-
 		if (c_len > MAX_BUFFER_CLIENT_RESPONSE) { 
 			fprintf(stderr,"(%s): response too big or malformed\n",prog);
 			return -1;

@@ -119,7 +119,12 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 			if(ret == 1) {
 				// check for header
 				consumed += bread;
+				byte_to_read -= bread;
 				if(!h){
+					if (consumed > MAX_RESPONSE_HEADER_SIZE) {
+						free(pbuf - 8);
+						return -1;
+					}
 					h_size = header_end(pbuf,consumed);
 					if (h_size == -1) {
 						bread = 0;
@@ -164,6 +169,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 
 					byte_to_read = res.headers.content_length - body_recieved;
 				}
+				byte_to_read -= bread;
 				bread = 0;
 				// make room if needed
 				uint64_t size = *(uint64_t*)(pbuf - 8); 
@@ -359,10 +365,8 @@ mem:
 	/*here we have the response*/
 	printf("read the all thing\n");
 	printf("recieved %ld bytes in the response\n",consumed ? consumed : (ssize_t)bread);
-	printf("content:\n%s",&pbuf[res.headers.h_size+4]);
+	printf("content:\n%.*s",(int)res.headers.content_length,&pbuf[res.headers.h_size+4]);
 	free(pbuf - 8);
-	return -1;
-
 	return 0;
 }
 
