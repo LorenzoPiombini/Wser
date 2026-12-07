@@ -112,8 +112,8 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 		/*read the response*/
 		size_t byte_to_read = MAX_BUFFER_CLIENT_RESPONSE;
 		int ret = 0, h = 0;
-		while((ret = SSL_read_ex(ssl_client,&pbuf[index],byte_to_read,&bread)) != 1
-			|| ret == 1){
+		for(;;) {
+			ret = SSL_read_ex(ssl_client,&pbuf[index],byte_to_read,&bread);
 			if (!h && ret == 1){
 				/*check if we have a complete header*/
 				int h_size = 0;
@@ -151,11 +151,15 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					}
 
 					if (res.headers.content_length){
-						if ((size_t)res.headers.content_length > bread) {
-							byte_to_read = (size_t)res.headers.content_length -(bread - (res.headers.h_size+4));
+							if (bread > (res.headers.h_size + 4)){
+								/*you read some of the body already*/
+								byte_to_read = res.headers.content_length - (bread - (res.headers.h_size + 4)); 
+							} else {
+								byte_to_read = res.headers.content_length;
+							}
 							index += (ssize_t)bread;
 							continue;
-						} else if (res.headers.content_length == bread) {
+						if (res.headers.content_length == bread) {
 							index += bread;
 							break;
 						} else if ((ssize_t)res.headers.content_length < bread 
@@ -163,12 +167,10 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 							index += bread;	
 							break;
 						}
-					} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type) 
-								&& IS_TE_GZIP(res.headers.tr_enco_type)) {
-						/*TODO GZIP chunked*/
 					} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type)){
-						/*regular chunked encoding*/
+						if (IS_TE_GZIP(res.headers.tr_enco_type)){} /*TODO GZIP chunked*/
 
+						/*regular chunked encoding*/
 					}
 				}
 			}
@@ -196,7 +198,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 				assert(byte_to_read > 0);
 				assert(byte_to_read != SIZE_MAX);
 				continue;
-			} else if( r == 0 || r == 2){
+			} else if(r == 2){
 				if (bread == byte_to_read) break;
 				if (bread < byte_to_read){
 					index += bread;
