@@ -1137,7 +1137,6 @@ int handle_client_IO(SSL *ssl, int ret)
 		case SSL_ERROR_NONE:
 			return 2;
 		case SSL_ERROR_ZERO_RETURN:
-		case SSL_ERROR_SYSCALL:
 			return 0;
 		case SSL_ERROR_WANT_READ:
 			if(wait_for_activity(ssl,0) == -1)
@@ -1148,6 +1147,7 @@ int handle_client_IO(SSL *ssl, int ret)
 				return -1;
 			return 1;
 		case SSL_ERROR_SSL:
+		case SSL_ERROR_SYSCALL:
 			return -1;
 		case SSL_ERROR_WANT_CONNECT:
 		case SSL_ERROR_WANT_ACCEPT:

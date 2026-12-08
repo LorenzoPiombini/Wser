@@ -182,19 +182,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 			}
 
 			int r = handle_client_IO(ssl_client,ret); 
-			if (r == 0 
-					&& (state.body == BODY_TILL_CLOSE
-						|| state.body == BODY_FIXED_LENGTH)){
-				if (state.body == BODY_FIXED_LENGTH){
-
-					size_t body_offt = res.headers.h_size + 4;
-					if (consumed - body_offt 
-							< (size_t)res.headers.content_length) continue;
-				}
-					
-					break;
-			}
-
+			if (r == 0) break; //clean shutdown
 			if (r == 1){
 				consumed += bread;
 				byte_to_read -= bread;
@@ -232,7 +220,8 @@ mem:
 					free((unsigned char *)pbuf - 8);
 					return -1;
 				}
-
+				// zero out the new mem
+				memset(n + 8 + size,0,byte_to_read);
 				pbuf = n + 8;
 				*(uint64_t*)(pbuf - 8) = size + byte_to_read;
 				continue;
@@ -346,7 +335,7 @@ mem:
 							continue;
 						} else if ((ssize_t)res.headers.content_length == r) {
 							break;
-						} else if (res.headers.content_length < bread &&
+						} else if ((size_t)res.headers.content_length < bread &&
 								res.headers.content_length > MAX_BUFFER_CLIENT_RESPONSE) { 
 							free(pbuf - 8);
 							fprintf(stderr,"(%s): cannot convert Content-Length value\n",prog);
