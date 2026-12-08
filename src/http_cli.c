@@ -182,7 +182,19 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 			}
 
 			int r = handle_client_IO(ssl_client,ret); 
-			if (r == 0) break; //clean shutdown
+			if (r == 0) {//clean shutdown received	
+				if (state.body == BODY_TILL_CLOSE) break; 
+				if (state.body == BODY_FIXED_LENGTH) {
+					size_t body_start = res.headers.h_size + 4;
+					size_t recieved = consumed - body_start;
+					if (recieved == (size_t)res.headers.content_length) break;
+
+				}
+
+				free(pbuf - 8);
+				printf("receivd TLS_close_notify() before the end of the data\n");	
+				return -1;
+			}
 			if (r == 1){
 				consumed += bread;
 				byte_to_read -= bread;
