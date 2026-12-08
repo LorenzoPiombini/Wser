@@ -299,7 +299,10 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 			char *other_cl = memmem(cl,remain_h,cl_name,sizeof(cl_name)-1);
 			if(other_cl) return -1;
 			while (*cl == ' ') cl++;
-			while (isxdigit((unsigned char)cl[n_len])) n_len++;
+			int n_start = n_len;
+			while (isdigit((unsigned char)cl[n_len])) n_len++;
+			if(n_start == n_len) return -1;
+
 			while (cl[n_len] == ' ' 
 					|| cl[n_len] == '\t') n_len++;
 			if (cl[n_len] != '\r' || cl[n_len + 1] != '\n') return -1;
@@ -313,7 +316,10 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 			if (other_cl_small) return -1;
 
 			while (*cl_small == ' ') cl_small++;
+			int n_start = n_len;
 			while (isdigit((unsigned char)cl_small[n_len])) n_len++;
+			if(n_start == n_len) return -1;
+
 			while (cl_small[n_len] == ' ' 
 					|| cl_small[n_len] == '\t') n_len++;
 			if (cl_small[n_len] != '\r' || cl_small[n_len + 1] != '\n') return -1;
