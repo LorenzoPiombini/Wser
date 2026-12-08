@@ -119,7 +119,6 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 			if(ret == 1) {
 				// check for header
 				consumed += bread;
-				byte_to_read -= bread;
 				if(!h){
 					h_size = header_end(pbuf,consumed);
 					if (h_size == -1) {
@@ -144,6 +143,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						continue;
 					}else{
 						state.body = BODY_TILL_CLOSE;
+						bread = 0;
 						continue;
 					//	if we reach here it means content lenght is absent,
 					//	and is not even Transfer enconding scenario
