@@ -100,6 +100,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 
 	struct Response res = {0};
 	struct http_state_m state = {0}; 
+	size_t byte_to_read = BASE_BUFFER_CLIENT_RESPONSE;
 	if(ssl_client){ /*HTTPS*/
 		/*send the request*/
 		size_t bwritten = 0;
@@ -111,8 +112,6 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 			return -1;
 		}
 
-		/*read the response*/
-		size_t byte_to_read = BASE_BUFFER_CLIENT_RESPONSE;
 		int ret = 0, h = 0, h_size = 0;
 		for(;;) {
 			ret = SSL_read_ex(ssl_client,pbuf + consumed,byte_to_read,&bread);
@@ -238,7 +237,9 @@ mem:
 				*(uint64_t*)(pbuf - 8) = size + byte_to_read;
 				continue;
 		}
-	} else {/*HTTP*/
+	} else {
+		/*HTTP*/
+
 		ssize_t r = 0;
 		errno = 0;
 		size_t req_size = strlen(req);
@@ -267,10 +268,76 @@ mem:
 		}
 		/*regular HTTP - not encripted*/
 		errno = 0;
-		int h = 0;
-		size_t byte_to_read = MAX_BUFFER_CLIENT_RESPONSE;
-		while ((r = read(sock_fd,pbuf + consumed,byte_to_read)) <=0
-				|| r > 0) {
+		int h = 0, h_size = 0;
+		for (;;) {
+			r = read(sock_fd,pbuf + consumed,byte_to_read);
+			consumed += r;
+			if (r > 0) {
+				if(r == 1) {
+					// check for header
+					consumed += r;
+					if(!h){
+						h_size = header_end(pbuf,consumed);
+						if (h_size == -1) {
+							r = 0;
+							if (consumed > MAX_RESPONSE_HEADER_SIZE) {
+								free(pbuf - 8);
+								return -1;
+							}
+							continue;
+						}
+
+						h = 1;
+						if(parse_h_response(pbuf,h_size,&res) == -1){
+							free(pbuf - 8);
+							return -1;
+						}
+
+						if (res.headers.content_length >= 0){
+							state.body = BODY_FIXED_LENGTH;
+						} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type)){
+							// Transfer-encoding
+							continue;
+						}else{
+							state.body = BODY_TILL_CLOSE;
+							bread = 0;
+							continue;
+							//	if we reach here it means content lenght is absent,
+							//	and is not even Transfer enconding scenario
+						}
+					}
+
+					if (state.body == BODY_FIXED_LENGTH) {
+						size_t body_offt = res.headers.h_size + 4;
+						size_t body_recieved = consumed - body_offt;
+						if (body_recieved == (size_t)res.headers.content_length) break;
+						if (state.body == BODY_FIXED_LENGTH
+								&& body_recieved > (size_t)res.headers.content_length) {
+							free(pbuf - 8);
+							return -1;
+						}
+
+						if (res.headers.content_length - body_recieved > 0)
+							byte_to_read = res.headers.content_length - body_recieved;
+						r = 0;
+					} else {
+						if (byte_to_read - bread > 0 ) byte_to_read -= bread;
+						r = 0;
+					}
+					// make room if needed
+					uint64_t size = *(uint64_t*)(pbuf - 8); 
+					if((uint64_t)(consumed + byte_to_read) > size){ 
+						if (consumed + byte_to_read > MAX_BUFFER_CLIENT_RESPONSE) {
+							free(pbuf - 8);
+							fprintf(stderr,"(%s): response is bigger than 16Mib.\n",prog);
+							return -1;
+						}
+						goto http_mem;
+					}
+					continue;
+				}
+			}
+
 			if (r <= 0 && (errno == EAGAIN || errno == EWOULDBLOCK)){
 				if (wait_for_sock(sock_fd,POLLIN,5000) < 0) {
 					fprintf(stderr,"(%s): TIMEOUT waiting for to '%s'.\n",prog,URL);
@@ -281,89 +348,19 @@ mem:
 				continue;
 			}else if (r == 0) {
 				break;
-			}else if (r > 0) {
-				if (consumed + r > BASE_BUFFER_CLIENT_RESPONSE) {
-					if (consumed + r > MAX_BUFFER_CLIENT_RESPONSE){
-						fprintf(stderr,"(%s): response is bigger than 16Mib.\n",prog);
-						free(pbuf - 8);
-						return -1;
-					}
-
-					uint64_t size = *(uint64_t*)(pbuf - 8);
-					unsigned char *n = realloc(pbuf - 8,8 + size + BASE_BUFFER_CLIENT_RESPONSE );
-					if (!n) {
-						fprintf(stderr,"(%s): not enough memory, aborting...",prog);
-						free(pbuf - 8);
-						return -1;
-					}
-
-					*(uint64_t*) n= size + BASE_BUFFER_CLIENT_RESPONSE;
-					pbuf = n + 8;
-				}
-
-				if (!h){
-					/*check if we have a complete header*/
-					int h_size = 0;
-					if (!h && (h_size = header_end(pbuf,r)) == -1) {
-						if (consumed + r < BASE_BUFFER_CLIENT_RESPONSE) {
-							consumed += r;
-							if ((int)byte_to_read - (int)r >= 0) 
-								byte_to_read -= r;
-							else //???
-								continue;
-						} else if (consumed + bread > MAX_BUFFER_CLIENT_RESPONSE){
-							free(pbuf - 8);
-							fprintf(stderr,"(%s): response to big or malformed\n",prog);
-							return -1;
-						}else{
-							uint64_t size = *(uint64_t*)(pbuf - 8);
-							unsigned char *n = realloc(pbuf - 8,8 + size + BASE_BUFFER_CLIENT_RESPONSE );
-							if (!n) {
-								fprintf(stderr,"(%s): not enough memory, aborting...",prog);
-								free((unsigned char *)pbuf - 8);
-								return -1;
-							}
-
-							pbuf = n + 8;
-							*(uint64_t*)(pbuf - 8) = size + BASE_BUFFER_CLIENT_RESPONSE;
-							consumed += r;
-							byte_to_read -= r;
-							continue;
-						}
-					}else if(!h && h_size > 0) {
-						h = 1;
-						printf("Header is \n%.*s\n",h_size,pbuf);
-						if (parse_h_response(pbuf,h_size,&res) == -1){
-							free(pbuf - 8);
-							return -1;
-						}
-
-						if (res.headers.content_length == 0 
-								&& res.headers.tr_enco_type == 0) break;
-
-						if ((ssize_t)res.headers.content_length > r) {
-							byte_to_read = ((ssize_t)res.headers.content_length - r);
-							consumed += r;
-							continue;
-						} else if ((ssize_t)res.headers.content_length == r) {
-							break;
-						} else if ((size_t)res.headers.content_length < bread &&
-								res.headers.content_length > MAX_BUFFER_CLIENT_RESPONSE) { 
-							free(pbuf - 8);
-							fprintf(stderr,"(%s): cannot convert Content-Length value\n",prog);
-							return -1;
-						} else if (res.headers.content_length < r
-								|| res.headers.content_length + h_size + 4 == r){
-							consumed += r;
-							break;
-						}
-					}
-				}
-				consumed += r;
-				byte_to_read -= r;
-			} else {
+			}
+			continue;
+http_mem:
+			uint64_t size = *(uint64_t*)(pbuf - 8);
+			unsigned char *n = realloc(pbuf - 8,8 + size + byte_to_read);
+			if (!n) {
+				fprintf(stderr,"(%s): not enough memory, aborting...",prog);
+				free(pbuf - 8);
 				return -1;
 			}
+
+			*(uint64_t*) n= size + byte_to_read;
+			pbuf = n + 8;
 		}
 	}
 
@@ -396,56 +393,56 @@ static int http_complete_message(unsigned char *buf, size_t buf_size,struct http
 {
 	if (!h && ret == 1){
 		/*check if we have a complete header*/
-					if (index + bread < BASE_BUFFER_CLIENT_RESPONSE) {
-					index += bread;
-					continue;
-					}else{
-					uint64_t size = *(uint64_t*)(pbuf - 8);
-					unsigned char *n = realloc(pbuf - 8,8 + size + BASE_BUFFER_CLIENT_RESPONSE );
-					if (!n) {
-					fprintf(stderr,"(%s): not enough memory, aborting...",prog);
-					free((unsigned char *)pbuf - 8);
-					return -1;
-					}
+		if (index + bread < BASE_BUFFER_CLIENT_RESPONSE) {
+			index += bread;
+			continue;
+		}else{
+			uint64_t size = *(uint64_t*)(pbuf - 8);
+			unsigned char *n = realloc(pbuf - 8,8 + size + BASE_BUFFER_CLIENT_RESPONSE );
+			if (!n) {
+				fprintf(stderr,"(%s): not enough memory, aborting...",prog);
+				free((unsigned char *)pbuf - 8);
+				return -1;
+			}
 
-					pbuf = n + 8;
-					*(uint64_t*)(pbuf - 8) = size + BASE_BUFFER_CLIENT_RESPONSE;
-					index += bread;
-					continue;
-					}
-					}else if(!h && h_size > 0) {
-					h = 1;
-					printf("Header is \n%.*s\n",h_size,pbuf);
-					/*-- PARSE HEADER RESPONSE --*/
+			pbuf = n + 8;
+			*(uint64_t*)(pbuf - 8) = size + BASE_BUFFER_CLIENT_RESPONSE;
+			index += bread;
+			continue;
+		}
+	}else if(!h && h_size > 0) {
+		h = 1;
+		printf("Header is \n%.*s\n",h_size,pbuf);
+		/*-- PARSE HEADER RESPONSE --*/
 
-					if (res.headers.tr_enco_type == 0 
-							&& res.headers.content_length == 0) { 
-						index += bread;
-						break;
-					}
+		if (res.headers.tr_enco_type == 0 
+				&& res.headers.content_length == 0) { 
+			index += bread;
+			break;
+		}
 
-					if (res.headers.content_length){
-						if (bread > (res.headers.h_size + 4)){
-							/*you read some of the body already*/
-							byte_to_read = res.headers.content_length - (bread - (res.headers.h_size + 4)); 
-						} else {
-							byte_to_read = res.headers.content_length;
-						}
-						index += (ssize_t)bread;
-						continue;
-						if (res.headers.content_length == bread) {
-							index += bread;
-							break;
-						} else if ((ssize_t)res.headers.content_length < bread 
-								&& res.headers.content_length + h_size + 4 == bread) {
-							index += bread;	
-							break;
-						}
-					} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type)){
-						if (IS_TE_GZIP(res.headers.tr_enco_type)){} /*TODO GZIP chunked*/
+		if (res.headers.content_length){
+			if (bread > (res.headers.h_size + 4)){
+				/*you read some of the body already*/
+				byte_to_read = res.headers.content_length - (bread - (res.headers.h_size + 4)); 
+			} else {
+				byte_to_read = res.headers.content_length;
+			}
+			index += (ssize_t)bread;
+			continue;
+			if (res.headers.content_length == bread) {
+				index += bread;
+				break;
+			} else if ((ssize_t)res.headers.content_length < bread 
+					&& res.headers.content_length + h_size + 4 == bread) {
+				index += bread;	
+				break;
+			}
+		} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type)){
+			if (IS_TE_GZIP(res.headers.tr_enco_type)){} /*TODO GZIP chunked*/
 
-						/*regular chunked encoding*/
-					}
-					}
+			/*regular chunked encoding*/
+		}
+	}
 }
 #endif
