@@ -344,12 +344,25 @@ mem:
 				}
 			} else if (r <= 0 && errno == EINTR){
 				continue;
+			}else if (r < 0){
+				free(pbuf - 8);
+				printf("Error in reading bytes stream: %s.\n",strerror(errno));	
+				return -1;
 			}else if (r == 0) {
-				break;
+				if (state.body == BODY_TILL_CLOSE) break; 
+				if (state.body == BODY_FIXED_LENGTH) {
+					size_t body_start = res.headers.h_size + 4;
+					size_t recieved = consumed - body_start;
+					if (recieved == (size_t)res.headers.content_length) break;
+
+				}
+
+				free(pbuf - 8);
+				printf("receivd EOF before the end of the data\n");	
+				return -1;
 			}
 			continue;
 http_mem:
-			uint64_t size = *(uint64_t*)(pbuf - 8);
 			unsigned char *n = realloc(pbuf - 8,8 + size + byte_to_read);
 			if (!n) {
 				fprintf(stderr,"(%s): not enough memory, aborting...",prog);
