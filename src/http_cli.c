@@ -270,72 +270,70 @@ mem:
 		errno = 0;
 		int h = 0, h_size = 0;
 		for (;;) {
-			r = read(sock_fd,pbuf + consumed,byte_to_read);
-			consumed += r;
-			if (r > 0) {
-				if(r == 1) {
-					// check for header
-					consumed += r;
-					if(!h){
-						h_size = header_end(pbuf,consumed);
-						if (h_size == -1) {
-							r = 0;
-							if (consumed > MAX_RESPONSE_HEADER_SIZE) {
-								free(pbuf - 8);
-								return -1;
-							}
-							continue;
-						}
-
-						h = 1;
-						if(parse_h_response(pbuf,h_size,&res) == -1){
-							free(pbuf - 8);
-							return -1;
-						}
-
-						if (res.headers.content_length >= 0){
-							state.body = BODY_FIXED_LENGTH;
-						} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type)){
-							// Transfer-encoding
-							continue;
-						}else{
-							state.body = BODY_TILL_CLOSE;
-							bread = 0;
-							continue;
-							//	if we reach here it means content lenght is absent,
-							//	and is not even Transfer enconding scenario
-						}
-					}
-
-					if (state.body == BODY_FIXED_LENGTH) {
-						size_t body_offt = res.headers.h_size + 4;
-						size_t body_recieved = consumed - body_offt;
-						if (body_recieved == (size_t)res.headers.content_length) break;
-						if (state.body == BODY_FIXED_LENGTH
-								&& body_recieved > (size_t)res.headers.content_length) {
-							free(pbuf - 8);
-							return -1;
-						}
-
-						if (res.headers.content_length - body_recieved > 0)
-							byte_to_read = res.headers.content_length - body_recieved;
-						r = 0;
-					} else {
-						if (byte_to_read - bread > 0 ) byte_to_read -= bread;
-						r = 0;
-					}
-					// make room if needed
-					uint64_t size = *(uint64_t*)(pbuf - 8); 
-					if((uint64_t)(consumed + byte_to_read) > size){ 
-						if (consumed + byte_to_read > MAX_BUFFER_CLIENT_RESPONSE) {
-							free(pbuf - 8);
-							fprintf(stderr,"(%s): response is bigger than 16Mib.\n",prog);
-							return -1;
-						}
-						goto http_mem;
-					}
-					continue;
+			// make room if needed
+			uint64_t size = *(uint64_t*)(pbuf - 8); 
+			if((uint64_t)(consumed + byte_to_read) > size){ 
+				if (consumed + byte_to_read > MAX_BUFFER_CLIENT_RESPONSE) {
+					free(pbuf - 8);
+					fprintf(stderr,"(%s): response is bigger than 16Mib.\n",prog);
+					return -1;
 				}
+				goto http_mem;
+			}
+			// read response
+			r = read(sock_fd,pbuf + consumed,byte_to_read);
+			if (r > 0) {
+				consumed += r;
+				// check for header
+				if(!h){
+					h_size = header_end(pbuf,consumed);
+					if (h_size == -1) {
+						r = 0;
+						if (consumed > MAX_RESPONSE_HEADER_SIZE) {
+							free(pbuf - 8);
+							return -1;
+						}
+						continue;
+					}
+
+					h = 1;
+					if(parse_h_response(pbuf,h_size,&res) == -1){
+						free(pbuf - 8);
+						return -1;
+					}
+
+					if (res.headers.content_length >= 0){
+						state.body = BODY_FIXED_LENGTH;
+					} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type)){
+						// Transfer-encoding
+						continue;
+					}else{
+						state.body = BODY_TILL_CLOSE;
+						bread = 0;
+						continue;
+						//	if we reach here it means content lenght is absent,
+						//	and is not even Transfer enconding scenario
+					}
+				}
+
+				if (state.body == BODY_FIXED_LENGTH) {
+					size_t body_offt = res.headers.h_size + 4;
+					size_t body_recieved = consumed - body_offt;
+					if (body_recieved == (size_t)res.headers.content_length) break;
+					if (state.body == BODY_FIXED_LENGTH
+							&& body_recieved > (size_t)res.headers.content_length) {
+						free(pbuf - 8);
+						return -1;
+					}
+
+					if (res.headers.content_length - body_recieved > 0)
+						byte_to_read = res.headers.content_length - body_recieved;
+					r = 0;
+				} else {
+					if (byte_to_read - bread > 0 ) byte_to_read -= bread;
+					r = 0;
+				}
+				continue;
 			}
 
 			if (r <= 0 && (errno == EAGAIN || errno == EWOULDBLOCK)){
