@@ -336,13 +336,13 @@ mem:
 				continue;
 			}
 
-			if (r <= 0 && (errno == EAGAIN || errno == EWOULDBLOCK)){
+			if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)){
 				if (wait_for_sock(sock_fd,POLLIN,5000) < 0) {
 					fprintf(stderr,"(%s): TIMEOUT waiting for to '%s'.\n",prog,URL);
 					free(pbuf - 8);
 					return -1;
 				}
-			} else if (r <= 0 && errno == EINTR){
+			} else if (r < 0 && errno == EINTR){
 				continue;
 			}else if (r < 0){
 				free(pbuf - 8);
