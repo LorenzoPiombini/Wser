@@ -187,6 +187,37 @@ static int parse_h_res_status_code(char *pbuf,size_t h_size)
 	int a = (sc[0] - '0') * 100 + (sc[1] - '0') * 10 + (sc[2] - '0'); 
 	return a; 
 }
+
+long parse_chunked_body(unsigned char *pbuf,size_t size,int *chunk_offt)
+{
+	
+	if(!isxdigit(*pbuf) 
+			&& *pbuf == '\r'
+			&& pbuf[1] == '\n')  // end of chunk fragment
+		return -1;
+
+	unsigned char *n_start, *p;
+	n_start = p = pbuf;
+	while(isxdigit(*p)) p++;
+	if(*p != '\r') return -1;
+	
+	
+	int n_size = (int)(p - pbuf);
+	*chunk_offt = n_size + 2; // 2 is for '\r\n' 
+	char n[n_size+1];
+	memset(n,0,n_size+1);
+	memcpy(n,n_start,n_size);
+
+	errno = 0;
+	long bytes = strtol(n,NULL,16);
+	if (bytes < 0 || (errno == EINVAL || errno == ERANGE)) {
+		fprintf(stderr,"(%s): cannot  read chuncked size value\n",prog);
+		return -1;
+	}
+
+	return bytes;
+}
+
 /*
  * @pbuf: response buffer
  * @h_size: response header size 
@@ -275,12 +306,12 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 			/*TODO multiple values*/
 		}
 		if ((size_t)i == sizeof(gz_name)-1
-				&& memcmp(te,"gzip",i) == 0) {
+				&& memcmp(te ? te : te_small,"gzip",i) == 0) {
 			res->headers.tr_enco_type |= TE_GZIP;
 			return 0;
 		}
 		if ((size_t)i == sizeof(ck_name) -1
-				&& memcmp(te,"chunked",i) == 0) {
+				&& memcmp(te ? te : te_small,"chunked",i) == 0) {
 			res->headers.tr_enco_type |= TE_CHUNKED;
 			return 0;
 		}

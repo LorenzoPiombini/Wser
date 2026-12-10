@@ -123,6 +123,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					if (h_size == -1) {
 						bread = 0;
 						if (consumed > MAX_RESPONSE_HEADER_SIZE) {
+							fprintf(stderr,"(%s): header is bigger than 8 Kib.\n",prog);
 							free(pbuf - 8);
 							return -1;
 						}
@@ -136,9 +137,52 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					}
 
 					if (res.headers.content_length >= 0){
+						if (res.headers.content_length > MAX_BODY_CLIENT_RESPONSE) {
+							fprintf(stderr,"(%s): body is bigger than 16Mib.\n",prog);
+							free(pbuf - 8);
+							return -1;
+						}
 						state.body = BODY_FIXED_LENGTH;
 					} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type)){
 						// Transfer-encoding
+						state.body = BODY_CHUNKED;
+
+						// how may bytes we have ? 
+						// do we have only the headers?
+						// do we already have a chunked part of the message?
+						size_t body_offt = h_size + 4;
+						if(body_offt == bread){ 
+							bread = 0;
+							continue;
+						} else if (body_offt < bread){
+							// we already have some chunked body
+							long ch_size = 0;
+
+							//length of the chunk size
+							// XXX/r/n - thid would be chunk_offt = 5
+							int chunk_offt = 0;
+							while((ch_size = parse_chunked_body(
+										&pbuf[body_offt],
+										(bread - body_offt)-1,
+										&chunk_offt)) > 0) {
+
+									//move the memory inside the buffer already allocated
+									memmove(pbuf + body_offt,
+											pbuf + body_offt + chunk_offt,
+											ch_size);
+
+									body_offt += (size_t)ch_size;
+									if((size_t)(res.headers.h_size+4) + chunk_offt + 2 + ch_size == bread) {
+										uint64_t size = *(uint64_t*)(pbuf - 8);
+										size_t s = res.headers.h_size + 4 + ch_size;
+										memset(pbuf + s,0,size - s);  
+									}
+
+							}
+							if (ch_size == 0) break;
+							byte_to_read -= bread; 
+							bread = 0;
+						}
 						continue;
 					}else{
 						state.body = BODY_TILL_CLOSE;
@@ -163,6 +207,33 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					if (res.headers.content_length - body_recieved > 0)
 						byte_to_read = res.headers.content_length - body_recieved;
 					bread = 0;
+				} else if (state.body == BODY_CHUNKED){
+					long ch_size = 0;
+
+					// set the index to the new read part of the body;
+					size_t body_offt = consumed - bread;
+
+					//length of the chunk size
+					// XXX/r/n - thid would be chunk_offt = 5
+					int chunk_offt = 0;
+					while((ch_size = parse_chunked_body(
+									&pbuf[body_offt],
+									bread - 1,
+									&chunk_offt)) != -1) {
+
+						if (ch_size == 0) break;
+						//move the memory inside the buffer already allocated
+						memmove(pbuf + body_offt,
+								pbuf + body_offt + chunk_offt,
+								ch_size);
+
+						body_offt += (size_t)ch_size;
+						consumed -= chunk_offt;
+					}
+					if (ch_size == 0) break;
+					byte_to_read -= bread; 
+					bread = 0;
+					
 				} else {
 					if (byte_to_read - bread > 0 ) byte_to_read -= bread;
 					bread = 0;
@@ -290,6 +361,7 @@ mem:
 					if (h_size == -1) {
 						r = 0;
 						if (consumed > MAX_RESPONSE_HEADER_SIZE) {
+							fprintf(stderr,"(%s): header is bigger than 8 Kib.\n",prog);
 							free(pbuf - 8);
 							return -1;
 						}
@@ -303,9 +375,15 @@ mem:
 					}
 
 					if (res.headers.content_length >= 0){
+						if (res.headers.content_length > MAX_BODY_CLIENT_RESPONSE) {
+							fprintf(stderr,"(%s): body is bigger than 16Mib.\n",prog);
+							free(pbuf - 8);
+							return -1;
+						}
 						state.body = BODY_FIXED_LENGTH;
 					} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type)){
 						// Transfer-encoding
+						state.body = BODY_CHUNKED;
 						continue;
 					}else{
 						state.body = BODY_TILL_CLOSE;

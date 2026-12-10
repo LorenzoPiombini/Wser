@@ -8,7 +8,6 @@
 #include "load.h"
 #include "http_cli.h"
 
-#define MAX_RESPONSE_HEADER_SIZE (1024*8)
 #define STD_PTC "HTTP/1.1"
 #define STD_LEN_PTC 9
 #define STD_LEN_HTTP2 7 
@@ -29,8 +28,12 @@
 #define SERVER_ERROR 			32768 	/*1000 0000 0000 0000*/
 
 
+#define MAX_RESPONSE_HEADER_SIZE (1024*8) /*8 Kib*/
 #define BASE_BUFFER_CLIENT_RESPONSE 1024*64 /*64 Kib*/
-#define MAX_BUFFER_CLIENT_RESPONSE 1024*1000*16 /*16Mib*/
+#define MAX_BODY_CLIENT_RESPONSE (1024*1000*16) /*16Mib*/
+
+/*we allow a max of 16.0078 Mib data to be reacieved for the Wser client*/
+#define MAX_BUFFER_CLIENT_RESPONSE MAX_RESPONSE_HEADER_SIZE + MAX_BODY_CLIENT_RESPONSE 
 
 struct Header{
 	char protocol_vs[STD_LEN_PTC];
@@ -71,4 +74,5 @@ void clear_response(struct Response *res);
 
 /*Wser client method*/
 int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res);
+long parse_chunked_body(unsigned char *pbuf,size_t size, int *chunk_offt);
 #endif
