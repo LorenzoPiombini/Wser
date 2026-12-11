@@ -8,14 +8,6 @@ enum body_mode{
 	BODY_TILL_CLOSE
 };
 
-/*Transfer-Encoding*/
-enum chunk_state{
-	CHUNK_SIZE,
-	CHUNK_DATA,
-	CHUNK_CRLF,
-	CHUNK_TRAILER,
-	CHUNK_DONE
-};
 
 
 #define GET_SUPPORTED_TE(n) (((uint32_t)n) & 0x03)
@@ -29,10 +21,20 @@ enum tran_en_type {
 	TE_DEFLATE =	0x08  // not supported
 };
 
-struct Chunck_parser{
+/*Transfer-Encoding*/
+enum chunk_state{
+	CHUNK_SIZE,
+	CHUNK_DATA,
+	CHUNK_CRLF,
+	CHUNK_TRAILER,
+	CHUNK_DONE,
+	CHUNK_NEED_MORE
+};
+struct Chunk_parser{
 	enum chunk_state state;
 	size_t chunk_size;
 	size_t remaining;
+	size_t body_offt;
 	size_t parsed;
 };
 

@@ -74,5 +74,5 @@ void clear_response(struct Response *res);
 
 /*Wser client method*/
 int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res);
-long parse_chunked_body(unsigned char *pbuf,size_t size, int *chunk_offt);
+int parse_chunked_body(unsigned char *chunk,size_t size, struct Chunk_parser *parser);
 #endif
