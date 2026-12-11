@@ -21,6 +21,8 @@ static char *day_parser(int day);
 static char *second_parser(int second);
 static char *date_formatter();
 static int parse_h_res_status_code(char *pbuf,size_t h_size);
+static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_len);
+static int get_chunk(unsigned char *chunk,unsigned char *p,size_t size);
 
 int generate_response(struct Response *res, int status, struct Content *cont, struct Request *req,int gzip){
 	char *h = create_response_message(res,status,cont,req,gzip);
@@ -188,22 +190,91 @@ static int parse_h_res_status_code(char *pbuf,size_t h_size)
 	return a; 
 }
 
-long parse_chunked_body(unsigned char *pbuf,size_t size,int *chunk_offt)
+// TODO:
+// this should do all the parsing job
+// if the chunk is complete then you consolidate the chunk in the main buffer
+// if the chunk is not complete should return that info to the caller
+// and the caller can loop or whatever needs to do!
+// the issue:
+//			* the fragment can be anywhere, 
+//				- the number that tell us how many byte the chunk is,
+//					can be broken-up in  different SSL_read_ex() or read()
+//				- the chunked data can be across different read aswell. 
+//              
+//		parse_chunked_body() needs to account for all this
+//
+	/*you have a number of bytes from the network*/
+	//you need to look for either:
+	/* (CRLF == "\r\n")
+			 chunked-body   = *chunk
+				               last-chunk
+						       trailer-section
+							   CRLF
+
+		where chunk is
+			 chunk   = chunk-size [ chunk-ext ] CRLF
+                      chunk-data CRLF
+
+		chunk-size     = 1*HEXDIG
+		last-chunk     = 1*("0") [ chunk-ext ] CRLF
+
+		chunk-data     = 1*OCTET ; a sequence of chunk-size octets
+	 */
+
+int parse_chunked_body(unsigned char *chunk,
+						size_t size, 
+						struct Chunk_parser *parser)
 {
 	
-	if(!isxdigit(*pbuf) 
-			&& *pbuf == '\r'
-			&& pbuf[1] == '\n')  // end of chunk fragment
-		return -1;
+	if(!chunk) return -1;
 
-	unsigned char *n_start, *p;
-	n_start = p = pbuf;
+	unsigned char *p = chunk;
+	size_t i = 0,j = 0;
+	while (i < size){
+		int chunk_size_len = 0;
+		long s = get_chunk_size(p + i ,size - i,&chunk_size_len);
+		if (s < 0) return -1;
+		parser->chunk_size =  (size_t) s;
+
+		i += (size_t)chunk_size_len;
+		if (parser->chunk_size > size){
+			parser->state = CHUNK_NEED_MORE;
+			parser->remaining = (size_t) parser->chunk_size - size;
+			return 0;	
+		} else if (parser->chunk_size == size){
+			if (get_chunk(chunk + j, p + i,parser->chunk_size) == -1){
+				//TODO
+			}
+			j += parser->chunk_size;
+			parser->state = CHUNK_CRLF;
+			parser->remaining = 0;
+			return 0;
+		} else {
+			if(get_chunk(chunk + j,p + i,parser->chunk_size) == -1){
+				//TODO
+			}
+			j += parser->chunk_size;
+			i += (parser->chunk_size + 2);
+		}
+	}
+
+	return 0;
+}
+static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_len)
+{
+
+	unsigned char *p, *n_start;
+	n_start = p = chunk;
+
 	while(isxdigit(*p)) p++;
-	if(*p != '\r') return -1;
-	
-	
-	int n_size = (int)(p - pbuf);
-	*chunk_offt = n_size + 2; // 2 is for '\r\n' 
+	if(((p + 2 ) - chunk) > 0
+			&& (*p != '\r'
+				&& *(p + 1) != '\n')){
+	}
+
+	int n_size = (int)(p - chunk);
+	*chunk_size_len = n_size +2;
+
 	char n[n_size+1];
 	memset(n,0,n_size+1);
 	memcpy(n,n_start,n_size);
@@ -216,6 +287,12 @@ long parse_chunked_body(unsigned char *pbuf,size_t size,int *chunk_offt)
 	}
 
 	return bytes;
+
+}
+// consilidate the chunk in the buffer
+static int get_chunk(unsigned char *chunk, unsigned char *p,size_t size)
+{
+	return memmove(chunk,p,size) == NULL ? -1 : 0;
 }
 
 /*
@@ -245,14 +322,14 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 	}
 
 	switch(status_code){
-	default : 
-		res->headers.status = (uint16_t) status_code;
-		break;
-	case 100:
-	case 101:
-	case 204:
-	case 205:
-	case 304:
+		default : 
+			res->headers.status = (uint16_t) status_code;
+			break;
+		case 100:
+		case 101:
+		case 204:
+		case 205:
+		case 304:
 			res->headers.status = (uint16_t) status_code;
 			return 0;
 	}
@@ -270,7 +347,7 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 		res->headers.content_length = -1;
 		return 0;
 	}
-	
+
 	if ((cl && te)
 			|| (cl && te_small)
 			|| (cl_small && te_small)
@@ -302,7 +379,7 @@ int parse_h_response(unsigned char *pbuf, size_t h_size, struct Response *res)
 			}
 		}
 		if(comma){
-			
+
 			/*TODO multiple values*/
 		}
 		if ((size_t)i == sizeof(gz_name)-1

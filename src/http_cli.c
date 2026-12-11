@@ -99,6 +99,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 	unsigned char *pbuf = response_buffer + 8;
 
 	struct Response res = {0};
+	struct Chunk_parser parser = {0};
 	struct http_state_m state = {0}; 
 	size_t byte_to_read = BASE_BUFFER_CLIENT_RESPONSE;
 	if(ssl_client){ /*HTTPS*/
@@ -146,51 +147,45 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					} else if (GET_SUPPORTED_TE(res.headers.tr_enco_type)){
 						// Transfer-encoding
 						state.body = BODY_CHUNKED;
+						parser.state = CHUNK_SIZE;
+						parser.body_offt = (size_t)res.headers.h_size + 4;
 
 						// how may bytes we have ? 
 						// do we have only the headers?
 						// do we already have a chunked part of the message?
-						size_t body_offt = h_size + 4;
-						if(body_offt == bread){ 
+						if(parser.body_offt == bread){ 
 							bread = 0;
 							continue;
-						} else if (body_offt < bread){
+						} else if (parser.body_offt < bread){
 							// we already have some chunked body
-							long ch_size = 0;
-
-							//length of the chunk size
-							// XXX/r/n - thid would be chunk_offt = 5
-							int chunk_offt = 0;
-							while((ch_size = parse_chunked_body(
-										&pbuf[body_offt],
-										(bread - body_offt)-1,
-										&chunk_offt)) > 0) {
-
-									//move the memory inside the buffer already allocated
-									memmove(pbuf + body_offt,
-											pbuf + body_offt + chunk_offt,
-											ch_size);
-
-									body_offt += (size_t)ch_size;
-									if((size_t)(res.headers.h_size+4) + chunk_offt + 2 + ch_size == bread) {
-										uint64_t size = *(uint64_t*)(pbuf - 8);
-										size_t s = res.headers.h_size + 4 + ch_size;
-										memset(pbuf + s,0,size - s);  
-									}
-
+							int chunk_size_len = 0;
+							if (parse_chunked_body (
+										pbuf + parser.body_offt,
+										(bread - parser.body_offt)-1,
+										&parser) == -1){
+								free(pbuf - 8);
+								return -1;
 							}
-							if (ch_size == 0) break;
-							byte_to_read -= bread; 
-							bread = 0;
+
+							switch(parser.state){
+								default: free(pbuf - 8); return -1;
+								case CHUNK_SIZE:
+										 {
+											 //we have all the chunk
+											 //move the memory inside the buffer already allocated
+											 //todo
+											 break;
+										 }
+							}
 						}
 						continue;
 					}else{
 						state.body = BODY_TILL_CLOSE;
 						bread = 0;
 						continue;
-					//	if we reach here it means content lenght is absent,
-					//	and is not even Transfer enconding scenario
-					//  header is all we got.
+						//	if we reach here it means content lenght is absent,
+						//	and is not even Transfer enconding scenario
+						//  header is all we got.
 					}
 				}
 
@@ -208,32 +203,18 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						byte_to_read = res.headers.content_length - body_recieved;
 					bread = 0;
 				} else if (state.body == BODY_CHUNKED){
-					long ch_size = 0;
-
-					// set the index to the new read part of the body;
-					size_t body_offt = consumed - bread;
-
-					//length of the chunk size
-					// XXX/r/n - thid would be chunk_offt = 5
-					int chunk_offt = 0;
-					while((ch_size = parse_chunked_body(
-									&pbuf[body_offt],
+					int ch_size_len = 0;
+					if ((ch_size_len = parse_chunked_body(
+									pbuf + parser.body_offt,
 									bread - 1,
-									&chunk_offt)) != -1) {
-
-						if (ch_size == 0) break;
-						//move the memory inside the buffer already allocated
-						memmove(pbuf + body_offt,
-								pbuf + body_offt + chunk_offt,
-								ch_size);
-
-						body_offt += (size_t)ch_size;
-						consumed -= chunk_offt;
+									&parser)) != -1){
+						free(pbuf -8);
+						return -1;
 					}
-					if (ch_size == 0) break;
-					byte_to_read -= bread; 
-					bread = 0;
-					
+
+					switch(parser.state){
+					}
+
 				} else {
 					if (byte_to_read - bread > 0 ) byte_to_read -= bread;
 					bread = 0;
@@ -290,23 +271,23 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						"r = %d\n",consumed,
 						res.headers.content_length,
 						r);
-				
+
 				free(pbuf - 8);
 				return -1;
 			}
 mem:
-				uint64_t size = *(uint64_t*)(pbuf - 8);
-				unsigned char *n = realloc(pbuf - 8,8 + size + byte_to_read);
-				if (!n) {
-					fprintf(stderr,"(%s): not enough memory, aborting...",prog);
-					free((unsigned char *)pbuf - 8);
-					return -1;
-				}
-				// zero out the new mem
-				memset(n + 8 + size,0,byte_to_read);
-				pbuf = n + 8;
-				*(uint64_t*)(pbuf - 8) = size + byte_to_read;
-				continue;
+			uint64_t size = *(uint64_t*)(pbuf - 8);
+			unsigned char *n = realloc(pbuf - 8,8 + size + byte_to_read);
+			if (!n) {
+				fprintf(stderr,"(%s): not enough memory, aborting...",prog);
+				free((unsigned char *)pbuf - 8);
+				return -1;
+			}
+			// zero out the new mem
+			memset(n + 8 + size,0,byte_to_read);
+			pbuf = n + 8;
+			*(uint64_t*)(pbuf - 8) = size + byte_to_read;
+			continue;
 		}
 	} else {
 		/*HTTP*/
