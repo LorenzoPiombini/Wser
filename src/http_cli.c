@@ -158,7 +158,6 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 							continue;
 						} else if (parser.body_offt < bread){
 							// we already have some chunked body
-							int chunk_size_len = 0;
 							if (parse_chunked_body (
 										pbuf + parser.body_offt,
 										(bread - parser.body_offt)-1,
@@ -167,16 +166,22 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 								return -1;
 							}
 
+							int exit = 0;
 							switch(parser.state){
 								default: free(pbuf - 8); return -1;
-								case CHUNK_SIZE:
-										 {
-											 //we have all the chunk
-											 //move the memory inside the buffer already allocated
-											 //todo
-											 break;
-										 }
+								case CHUNK_NEED_MORE:
+								case CHUNK_CRLF:
+								case CHUNK_TRAILER:
+								case CHUNK_SIZE: 
+										 bread = 0;
+										 consumed = parser.body_offt;
+										 break;
+								case CHUNK_DONE:
+										 exit = 1;
+										 consumed = parser.body_offt;
+										 break;
 							}
+							if (exit) break;
 						}
 						continue;
 					}else{
@@ -203,18 +208,31 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						byte_to_read = res.headers.content_length - body_recieved;
 					bread = 0;
 				} else if (state.body == BODY_CHUNKED){
-					int ch_size_len = 0;
-					if ((ch_size_len = parse_chunked_body(
+					if (parse_chunked_body(
 									pbuf + parser.body_offt,
 									bread - 1,
-									&parser)) != -1){
+									&parser) == -1){
 						free(pbuf -8);
 						return -1;
 					}
 
+					int exit = 0;
 					switch(parser.state){
+					default: free(pbuf - 8); return -1;
+					case CHUNK_NEED_MORE:
+					case CHUNK_CRLF:
+					case CHUNK_TRAILER:
+					case CHUNK_SIZE: 
+							 bread = 0;
+							 consumed = parser.body_offt;
+							 break;
+					case CHUNK_DONE:
+							 bread = 0;
+							 exit = 1;
+							 consumed = parser.body_offt;
+							 break;
 					}
-
+					if (exit) break;
 				} else {
 					if (byte_to_read - bread > 0 ) byte_to_read -= bread;
 					bread = 0;
@@ -437,7 +455,9 @@ http_mem:
 	/*here we have the response*/
 	printf("read the all thing\n");
 	printf("recieved %ld bytes in the response\n",consumed ? consumed : (ssize_t)bread);
-	printf("content:\n%.*s",(int)res.headers.content_length,&pbuf[res.headers.h_size+4]);
+	printf("content:\n%.*s",
+			(int)res.headers.content_length == -1 ? (int)parser.body_offt - res.headers.h_size+4 : (int)res.headers.content_length,
+			&pbuf[res.headers.h_size+4]);
 	free(pbuf - 8);
 	return 0;
 }

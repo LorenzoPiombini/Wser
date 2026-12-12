@@ -235,17 +235,22 @@ int parse_chunked_body(unsigned char *chunk,
 		long s = get_chunk_size(p + i ,size - i,&chunk_size_len);
 		if (s < 0) return -1;
 		parser->chunk_size =  (size_t) s;
-
+		if (s == 0){
+			parser->state = CHUNK_DONE;
+			parser->remaining = 0;
+			return 0;
+		} 
 		i += (size_t)chunk_size_len;
 		if (parser->chunk_size > size){
 			parser->state = CHUNK_NEED_MORE;
 			parser->remaining = (size_t) parser->chunk_size - size;
 			return 0;	
-		} else if (parser->chunk_size == size){
+		} else if (parser->chunk_size  + i == size){
 			if (get_chunk(chunk + j, p + i,parser->chunk_size) == -1){
 				//TODO
 			}
 			j += parser->chunk_size;
+			memset(chunk + j, 0,chunk_size_len);
 			parser->state = CHUNK_CRLF;
 			parser->remaining = 0;
 			return 0;
@@ -254,6 +259,8 @@ int parse_chunked_body(unsigned char *chunk,
 				//TODO
 			}
 			j += parser->chunk_size;
+			parser->body_offt += j;
+			memset(chunk + j, 0,chunk_size_len + 2);
 			i += (parser->chunk_size + 2);
 		}
 	}
