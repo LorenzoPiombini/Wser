@@ -229,46 +229,45 @@ int parse_chunked_body(unsigned char *chunk,
 	if(!chunk) return -1;
 
 	unsigned char *p = chunk;
-	size_t i = 0,j = 0, available = 0;
+	size_t i = 0,j = 0;
 	while (i < size){
 		int chunk_size_len = 0;
 		long s = get_chunk_size(p + i ,size - i,&chunk_size_len);
 		if (s == -1) return -1;
 		if (s == -2) {
 			parser->state = CHUNK_NEED_MORE;
-			parser->remaining = (size_t) parser->chunk_size - size;
+			parser->body_offt += j;
 			return 0;	
 		}
 		parser->chunk_size =  (size_t) s;
 		if (s == 0){
 			parser->state = CHUNK_DONE;
 			parser->remaining = 0;
+			parser->body_offt += j;
 			return 0;
 		} 
 		i += (size_t)chunk_size_len;
-		available = size - i;
-		if (parser->chunk_size > available){
+		if (parser->chunk_size > size
+				|| parser->chunk_size + i > size){
 			parser->state = CHUNK_NEED_MORE;
-			parser->remaining = (size_t) parser->chunk_size - size;
-			return 0;	
-		} else if (parser->chunk_size  + i == available){
-			if (get_chunk(chunk + j, p + i,parser->chunk_size) == -1){
-				//TODO
-			}
-			j += parser->chunk_size;
-			memset(chunk + j, 0,chunk_size_len);
-			parser->state = CHUNK_CRLF;
-			parser->remaining = 0;
+			parser->remaining = (size_t) parser->chunk_size - size ;
 			parser->body_offt += j;
-			return 0;
-		} else {
-			if(get_chunk(chunk + j,p + i,parser->chunk_size) == -1){
-				//TODO
-			}
-			j += parser->chunk_size;
-			memset(chunk + j, 0,chunk_size_len + 2);
-			i += (parser->chunk_size + 2);
+			return 0;	
 		}
+
+		if (parser->chunk_size + i == size) {
+			parser->state = CHUNK_NEED_MORE;
+			parser->remaining = (size_t) 2 ;
+			parser->body_offt += j;
+			return 0;	
+		}
+
+		if (get_chunk(chunk + j, p + i,parser->chunk_size) == -1){
+			//TODO
+		}
+		j += parser->chunk_size;
+		memset(chunk + j, 0,chunk_size_len + 2);
+		i += (parser->chunk_size + 2);
 	}
 
 	parser->body_offt += j;
@@ -289,7 +288,7 @@ static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_le
 	if (pos == size) return -2; //NEED_MORE
 	if (pos == 0) return -1; //ERROR
 	if ((size - pos) < 2) return -2; //NEED_MORE
-	
+
 	if(*p != '\r' || *(p + 1) != '\n') return -1; //ERROR
 
 	int n_size = (int)(p - chunk);

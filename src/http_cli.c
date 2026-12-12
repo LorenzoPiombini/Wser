@@ -171,7 +171,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 								default: free(pbuf - 8); return -1;
 								case CHUNK_NEED_MORE:
 										 bread = 0;
-										 continue;
+										 break;
 								case CHUNK_CRLF:
 								case CHUNK_TRAILER:
 								case CHUNK_SIZE: 
@@ -223,7 +223,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					default: free(pbuf - 8); return -1;
 					case CHUNK_NEED_MORE:
 							 bread = 0;
-							 continue;
+							 break;
 					case CHUNK_CRLF:
 					case CHUNK_TRAILER:
 					case CHUNK_SIZE: 
@@ -457,7 +457,6 @@ http_mem:
 	}
 
 	/*here we have the response*/
-	printf("read the all thing\n");
 	printf("recieved %ld bytes in the response\n",consumed ? consumed : (ssize_t)bread);
 	printf("content:\n%.*s",
 			(int)res.headers.content_length == -1 ? (int)parser.body_offt - res.headers.h_size+4 : (int)res.headers.content_length,
