@@ -153,7 +153,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						// how may bytes we have ? 
 						// do we have only the headers?
 						// do we already have a chunked part of the message?
-						if(parser.body_offt == bread){ 
+						if(consumed - parser.body_offt == 0){ 
 							bread = 0;
 							continue;
 						} else if (parser.body_offt < bread){
@@ -170,6 +170,8 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 							switch(parser.state){
 								default: free(pbuf - 8); return -1;
 								case CHUNK_NEED_MORE:
+										 bread = 0;
+										 continue;
 								case CHUNK_CRLF:
 								case CHUNK_TRAILER:
 								case CHUNK_SIZE: 
@@ -210,7 +212,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 				} else if (state.body == BODY_CHUNKED){
 					if (parse_chunked_body(
 									pbuf + parser.body_offt,
-									bread - 1,
+									bread,
 									&parser) == -1){
 						free(pbuf -8);
 						return -1;
@@ -220,6 +222,8 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					switch(parser.state){
 					default: free(pbuf - 8); return -1;
 					case CHUNK_NEED_MORE:
+							 bread = 0;
+							 continue;
 					case CHUNK_CRLF:
 					case CHUNK_TRAILER:
 					case CHUNK_SIZE: 
