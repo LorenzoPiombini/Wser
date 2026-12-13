@@ -462,9 +462,9 @@ http_mem:
 
 	/*here we have the response*/
 	printf("recieved %ld bytes in the response\n",consumed ? consumed : (ssize_t)bread);
-	printf("content:\n%.*s",
-			(int)res.headers.content_length == -1 ? (int)parser.body_offt - res.headers.h_size+4 : (int)res.headers.content_length,
-			&pbuf[res.headers.h_size+4]);
+	//printf("content:\n%.*s",
+//			(int)res.headers.content_length == -1 ? (int)parser.body_offt - res.headers.h_size+4 : (int)res.headers.content_length,
+//			&pbuf[res.headers.h_size+4]);
 	free(pbuf - 8);
 	return 0;
 }
