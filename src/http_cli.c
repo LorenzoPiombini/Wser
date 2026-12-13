@@ -170,11 +170,11 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 							int exit = 0;
 							switch(parser.state){
 								default: free(pbuf - 8); return -1;
+								case CHUNK_CRLF:
 								case CHUNK_NEED_MORE:
 										 bread = 0;
 										 if (boff < parser.body_offt) consumed = parser.body_offt;
 										 break;
-								case CHUNK_CRLF:
 								case CHUNK_TRAILER:
 								case CHUNK_SIZE: 
 										 bread = 0;
@@ -224,11 +224,11 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					int exit = 0;
 					switch(parser.state){
 					default: free(pbuf - 8); return -1;
+					case CHUNK_CRLF:
 					case CHUNK_NEED_MORE:
 							 bread = 0;
 							 if (boff < parser.body_offt) consumed = parser.body_offt;
 							 break;
-					case CHUNK_CRLF:
 					case CHUNK_TRAILER:
 					case CHUNK_SIZE: 
 							 bread = 0;
