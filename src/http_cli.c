@@ -158,9 +158,10 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 							continue;
 						} else if (parser.body_offt < bread){
 							// we already have some chunked body
+							size_t boff = parser.body_offt;
 							if (parse_chunked_body (
 										pbuf + parser.body_offt,
-										(bread - parser.body_offt)-1,
+										(bread - parser.body_offt),
 										&parser) == -1){
 								free(pbuf - 8);
 								return -1;
@@ -171,6 +172,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 								default: free(pbuf - 8); return -1;
 								case CHUNK_NEED_MORE:
 										 bread = 0;
+										 if (boff < parser.body_offt) consumed = parser.body_offt;
 										 break;
 								case CHUNK_CRLF:
 								case CHUNK_TRAILER:
@@ -210,6 +212,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						byte_to_read = res.headers.content_length - body_recieved;
 					bread = 0;
 				} else if (state.body == BODY_CHUNKED){
+					size_t boff = parser.body_offt;
 					if (parse_chunked_body(
 									pbuf + parser.body_offt,
 									bread,
@@ -223,6 +226,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					default: free(pbuf - 8); return -1;
 					case CHUNK_NEED_MORE:
 							 bread = 0;
+							 if (boff < parser.body_offt) consumed = parser.body_offt;
 							 break;
 					case CHUNK_CRLF:
 					case CHUNK_TRAILER:

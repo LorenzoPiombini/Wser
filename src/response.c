@@ -232,25 +232,87 @@ int parse_chunked_body(unsigned char *chunk,
 	size_t i = 0,j = 0;
 	while (i < size){
 		int chunk_size_len = 0;
-		long s = get_chunk_size(p + i ,size - i,&chunk_size_len);
+		long s = 0;
+		if (parser->state == CHUNK_CRLF) {
+			i += 2;
+			j+= parser->remaining;
+			memset(chunk + j, 0,2);
+			memmove(chunk + j, p + i, size - parser->remaining);
+			parser->state = CHUNK_SIZE;
+			parser->remaining = 0;
+			continue;
+		}
+
+		if (parser->state != CHUNK_NEED_MORE) {
+			s = get_chunk_size(p + i ,size - i,&chunk_size_len);
+			parser->chunk_size =  (size_t) s;
+			i += (size_t)chunk_size_len;
+		} else {
+			//check for end framing
+			if ((int)(p - chunk > 0)
+					&& (int) (((p + 1) - chunk)) > 0 
+					&& *p == '\r' &&
+					*(p + 1) == '\n'){
+				i += 2;	
+				parser->state = CHUNK_SIZE;
+			}
+		}
 		if (s == -1) return -1;
 		if (s == -2) {
 			parser->state = CHUNK_NEED_MORE;
 			parser->body_offt += j;
 			return 0;	
 		}
-		parser->chunk_size =  (size_t) s;
-		if (s == 0){
+
+		if (parser-> state != CHUNK_NEED_MORE && s == 0){
 			parser->state = CHUNK_DONE;
 			parser->remaining = 0;
 			parser->body_offt += j;
 			return 0;
 		} 
-		i += (size_t)chunk_size_len;
+
+
+		int already_need_more = parser->state == CHUNK_NEED_MORE;
+		if (already_need_more) {
+			if (parser->remaining <=  size){
+				i += parser->remaining;
+				j += parser->remaining;
+
+				//if (get_chunk(chunk + j, p + i,parser->remaining ) == -1){
+				//TODO
+				//}
+
+				if (size - parser->remaining >= 2){
+					i += 2;
+					j+= parser->remaining;
+					memset(chunk + j, 0,2);
+					memmove(chunk + j, p + i, size - parser->remaining);
+					parser->state = CHUNK_SIZE;
+					parser->remaining = 0;
+					continue;
+				} else {
+					parser->state = CHUNK_CRLF;
+					parser->body_offt += parser->remaining;
+					parser->remaining = 2;
+					return 0;
+				}
+			} else {
+
+
+			}
+		}
+
 		if (parser->chunk_size > size
 				|| parser->chunk_size + i > size){
+
 			parser->state = CHUNK_NEED_MORE;
-			parser->remaining = (size_t) parser->chunk_size - size ;
+			parser->remaining = (size_t) parser->chunk_size - (size - i ) ;
+
+			if (get_chunk(chunk + j,p + i,size - i) == -1){
+				//TODO
+			}
+			j += (size - i);
+			memset(chunk + j, 0,chunk_size_len);
 			parser->body_offt += j;
 			return 0;	
 		}
