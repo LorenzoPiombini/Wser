@@ -236,12 +236,14 @@ int parse_chunked_body(unsigned char *chunk,
 		if (parser->state == CHUNK_CRLF) {
 				if (size < 2 ) return 0;
 				if (*(p + i) !=  '\r' 
-						&& *(p + i + 1) != '\n') return 0;
+						|| *(p + i + 1) != '\n') return 0;
 				i += 2;
 				memset(chunk + j, 0,2);
-				memmove(chunk + j, p + i, size - parser->remaining);
+				memmove(chunk + j, p + i, size - i);
 				parser->state = CHUNK_SIZE;
 				parser->remaining = 0;
+				i -= 2;
+				size -= 2;
 				continue;
 		}
 
