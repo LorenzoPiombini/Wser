@@ -233,15 +233,17 @@ int parse_chunked_body(unsigned char *chunk,
 	while (i < size){
 		int chunk_size_len = 0;
 		long s = 0;
-		if (size > 2 
-				&& (size - i > 2)
-				&& parser->state == CHUNK_CRLF) {
-			i += 2;
-			memset(chunk + j, 0,2);
-			memmove(chunk + j, p + i, size - parser->remaining);
-			parser->state = CHUNK_SIZE;
-			parser->remaining = 0;
-			continue;
+		if (parser->state == CHUNK_CRLF) {
+				if (*(p + i) != '\r' 
+						|| *(p + i + 1) != '\n') return -1;
+				i += 2;
+				memset(chunk + j, 0,2);
+				memmove(chunk + j, p + i, size - parser->remaining);
+				parser->state = CHUNK_SIZE;
+				parser->remaining = 0;
+				continue;
+			// if you are here that is an error 
+			return -1;
 		}
 
 		if (parser->state != CHUNK_NEED_MORE) {
@@ -331,13 +333,15 @@ int parse_chunked_body(unsigned char *chunk,
 		}
 		j += parser->chunk_size;
 		i += parser->chunk_size;
-		
+
 		if ((size - i >= 2)
 				&& (*(p + i) == '\r' && *(p + i + 1) == '\n')){
 			memset(chunk + j, 0,chunk_size_len + 2);
 			i += 2;
 			continue;
 		}else{
+			memmove(chunk + j, p + i,size - i );
+			memset(chunk + j + (size-i), 0,chunk_size_len);
 			parser->state = CHUNK_CRLF;	
 			parser->remaining = 0;
 			parser->body_offt += j;
