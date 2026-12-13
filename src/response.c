@@ -330,8 +330,19 @@ int parse_chunked_body(unsigned char *chunk,
 			//TODO
 		}
 		j += parser->chunk_size;
-		memset(chunk + j, 0,chunk_size_len + 2);
-		i += (parser->chunk_size + 2);
+		i += parser->chunk_size;
+		
+		if ((size - i >= 2)
+				&& (*(p + i) == '\r' && *(p + i + 1) == '\n')){
+			memset(chunk + j, 0,chunk_size_len + 2);
+			i += 2;
+			continue;
+		}else{
+			parser->state = CHUNK_CRLF;	
+			parser->remaining = 0;
+			parser->body_offt += j;
+			return 0;
+		}
 	}
 
 	parser->body_offt += j;
