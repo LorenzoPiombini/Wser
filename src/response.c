@@ -233,7 +233,9 @@ int parse_chunked_body(unsigned char *chunk,
 	while (i < size){
 		int chunk_size_len = 0;
 		long s = 0;
-		if (parser->state == CHUNK_CRLF) {
+		if (size > 2 
+				&& (size - i > 2)
+				&& parser->state == CHUNK_CRLF) {
 			i += 2;
 			memset(chunk + j, 0,2);
 			memmove(chunk + j, p + i, size - parser->remaining);
