@@ -99,6 +99,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 	unsigned char *pbuf = response_buffer + 8;
 
 	struct Response res = {0};
+	res.headers.content_length = -1;
 	struct Chunk_parser parser = {0};
 	struct http_state_m state = {0}; 
 	size_t byte_to_read = BASE_BUFFER_CLIENT_RESPONSE;
@@ -183,6 +184,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 								case CHUNK_DONE:
 										 exit = 1;
 										 consumed = parser.body_offt;
+										 pbuf[consumed] = '\0';
 										 break;
 							}
 							if (exit) break;
@@ -238,6 +240,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 							 bread = 0;
 							 exit = 1;
 							 consumed = parser.body_offt;
+							 pbuf[consumed] = '\0';
 							 break;
 					}
 					if (exit) break;
@@ -462,9 +465,19 @@ http_mem:
 
 	/*here we have the response*/
 	printf("recieved %ld bytes in the response\n",consumed ? consumed : (ssize_t)bread);
-	//printf("content:\n%.*s",
-//			(int)res.headers.content_length == -1 ? (int)parser.body_offt - res.headers.h_size+4 : (int)res.headers.content_length,
-//			&pbuf[res.headers.h_size+4]);
+	printf("content:\n");
+	int size = (int)res.headers.content_length == -1 ? (int)parser.body_offt - res.headers.h_size+4 : (int)res.headers.content_length;
+	int i = 0;
+	for(i = res.headers.h_size+4; i < size;i++){
+//		if (pbuf[i] < 0x20)
+			//printf("\\%o",pbuf[i]);
+		//else
+		//	printf("\\%o",pbuf[i]);
+	}
+	if (i == size) 
+		printf("\033[0;32mSUCCESS\033[0;m\n");
+	else
+		printf("\033[0;31mFAILED\033[0;m\n");
 	free(pbuf - 8);
 	return 0;
 }
