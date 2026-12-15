@@ -466,15 +466,14 @@ http_mem:
 	/*here we have the response*/
 	printf("recieved %ld bytes in the response\n",consumed ? consumed : (ssize_t)bread);
 	printf("content:\n");
-	int size = (int)res.headers.content_length == -1 ? (int)parser.body_offt - res.headers.h_size+4 : (int)res.headers.content_length;
 	int i = 0;
-	for(i = res.headers.h_size+4; i < size;i++){
+	for(i = res.headers.h_size+4; i < consumed;i++){
 //		if (pbuf[i] < 0x20)
 			//printf("\\%o",pbuf[i]);
 		//else
 		//	printf("\\%o",pbuf[i]);
 	}
-	if (i == size) 
+	if (i == consumed) 
 		printf("\033[0;32mSUCCESS\033[0;m\n");
 	else
 		printf("\033[0;31mFAILED\033[0;m\n");

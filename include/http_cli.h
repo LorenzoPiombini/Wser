@@ -32,10 +32,11 @@ enum chunk_state{
 };
 struct Chunk_parser{
 	enum chunk_state state;
+	int parsed;
+	char r,n;
 	size_t chunk_size;
 	size_t remaining;
 	size_t body_offt;
-	size_t parsed;
 };
 
 struct http_state_m {

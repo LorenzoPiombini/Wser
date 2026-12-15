@@ -21,7 +21,7 @@ static char *day_parser(int day);
 static char *second_parser(int second);
 static char *date_formatter();
 static int parse_h_res_status_code(char *pbuf,size_t h_size);
-static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_len);
+static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_len,struct Chunk_parser *parser);
 static int get_chunk(unsigned char *chunk,unsigned char *p,size_t size);
 
 int generate_response(struct Response *res, int status, struct Content *cont, struct Request *req,int gzip){
@@ -233,6 +233,36 @@ int parse_chunked_body(unsigned char *chunk,
 	while (i < size){
 		int chunk_size_len = 0;
 		long s = 0;
+		if (parser->state == CHUNK_SIZE
+				&&  parser->parsed >= 3) {
+			int b = 0 - parser->parsed;
+			s = get_chunk_size(p + b , -1 * b,&chunk_size_len,parser);
+			if (s == -1) return -1;
+			if (s == -2) {
+				parser->state = CHUNK_SIZE;
+				parser->parsed += size - i;
+				parser->body_offt += j;
+				return 0;	
+			}
+			if (s == -3) {
+				int b = 0- parser->parsed;
+				s = get_chunk_size(p + b ,-1*b,&chunk_size_len,parser);
+
+				if (s == -1) return -1;
+				if (s == -2) return -1;
+				if (s == -3) return -1;
+			}
+			parser->chunk_size =  (size_t) s;
+			i += (size_t)chunk_size_len;
+			parser->parsed = 0;
+			if (s == 0){
+				parser->state = CHUNK_DONE;
+				parser->remaining = 0;
+				parser->body_offt += j;
+				return 0;
+			} 
+			parser->state = CHUNK_NEED_MORE;
+		}
 		if (parser->state == CHUNK_CRLF) {
 				if (parser->parsed == 0) {
 					if (size - i == 0) return 0;
@@ -240,7 +270,7 @@ int parse_chunked_body(unsigned char *chunk,
 					if (p[i] != '\r') return -1;
 					
 					i++;
-					parser->parsed = 0;
+					parser->parsed = 1;
 				}
 				if (size -i == 0) return 0;
 				if (p[i] != '\n') return -1;
@@ -253,24 +283,27 @@ int parse_chunked_body(unsigned char *chunk,
 		}
 
 		if (parser->state != CHUNK_NEED_MORE) {
-			s = get_chunk_size(p + i ,size - i,&chunk_size_len);
+			s = get_chunk_size(p + i ,size - i,&chunk_size_len,parser);
 			if (s == -1) return -1;
 			if (s == -2) {
 				parser->state = CHUNK_SIZE;
+				parser->parsed += size - i;
+				parser->body_offt += j;
 				return 0;	
+			}
+
+			if (s == -3) {
+				int b = 0- parser->parsed;
+				s = get_chunk_size(p + b ,-1 * b,&chunk_size_len,parser);
+
+				if (s == -1) return -1;
+				if (s == -2) return -1;
+				if (s == -3) return -1;
 			}
 			parser->chunk_size =  (size_t) s;
 			i += (size_t)chunk_size_len;
-		} else {
-			//check for end framing
-			if ((int)(p - chunk > 0)
-					&& (int) (((p + 1) - chunk)) > 0 
-					&& *p == '\r' &&
-					*(p + 1) == '\n'){
-				i += 2;	
-				parser->state = CHUNK_SIZE;
-			}
-		}
+			parser->parsed = 0;
+		} 
 
 		if (parser-> state != CHUNK_NEED_MORE && s == 0){
 			parser->state = CHUNK_DONE;
@@ -357,6 +390,15 @@ int parse_chunked_body(unsigned char *chunk,
 		i++;
 		parser->state = CHUNK_SIZE;
 		parser->parsed = 0;
+		memset(chunk + j, 0,chunk_size_len + 2);
+		if (size > (chunk_size_len + 2 + parser->chunk_size)){
+				memmove(chunk + j,
+					p + chunk_size_len + 2 + parser->chunk_size,
+					size - (chunk_size_len + 2 + parser->chunk_size));
+				memset(chunk + j + (size - (chunk_size_len + 2 + parser->chunk_size)),
+						0,
+						size - (chunk_size_len + 2 + parser->chunk_size));
+		}
 		continue;
 
 	}
@@ -364,7 +406,7 @@ int parse_chunked_body(unsigned char *chunk,
 	parser->body_offt += j;
 	return 0;
 }
-static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_len)
+static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_len,struct Chunk_parser *parser)
 {
 
 	unsigned char *p, *n_start;
@@ -377,11 +419,30 @@ static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_le
 	}
 
 	if (pos == size) return -2; //NEED_MORE
-	if (pos == 0) return -1; //ERROR
+	if ((*p != '\r' && *p != '\n') && pos == 0) return -1; //ERROR
 	if ((size - pos) < 2) return -2; //NEED_MORE
 
-	if(*p != '\r' || *(p + 1) != '\n') return -1; //ERROR
+	if((parser->parsed == 0)
+			&& (*p != '\r'
+				|| *(p + 1) != '\n')) return -1; //ERROR
 
+	if(parser->parsed > 0){
+		if (!parser->r
+			&& *p != '\r') {
+			parser->r = '\r';
+			parser->parsed++;
+			return -2;
+		}
+
+		if ((parser->r && 
+					!parser->n) 
+				&& *p == '\n'){
+			parser->parsed++;
+			return -3; //read the size
+		}
+
+		//let see
+	}
 	int n_size = (int)(p - chunk);
 	*chunk_size_len = n_size +2;
 
