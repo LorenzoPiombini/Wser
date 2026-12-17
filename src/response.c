@@ -270,6 +270,8 @@ int parse_chunked_body(unsigned char *chunk,
 					
 					i++;
 					parser->parsed = 1;
+				} else {
+					i += parser->parsed;
 				}
 				if (size -i == 0) return 0;
 				if (p[i] != '\n') return -1;
@@ -390,7 +392,12 @@ int parse_chunked_body(unsigned char *chunk,
 		// after memory consolidation, we can disregard 
 		// the chunk_size_len
 		i = j;
-		if (p[i] != '\r')  return -1;
+		if (p[i] != '\r'){ 
+			parser->state = CHUNK_CRLF;
+			parser->parsed = 0;
+			parser->body_offt += j;
+			return 0;
+		}
 
 		i++;
 
@@ -404,7 +411,12 @@ int parse_chunked_body(unsigned char *chunk,
 			return 0;
 		}
 
-		if (p[i] != '\n') return -1;
+		if (p[i] != '\n') {
+			parser->state = CHUNK_CRLF;
+			parser->parsed = 1;
+			parser->body_offt += j;
+			return 0;
+		}
 
 		i++;
 		parser->state = CHUNK_SIZE;
@@ -419,7 +431,10 @@ int parse_chunked_body(unsigned char *chunk,
 				i = j;
 				continue;
 		} else if (size ==(chunk_size_len + 2 + parser->chunk_size)){
-				return 0;
+			memset(chunk + j,0 , 2);
+			parser->n = parser->r = 0;	
+			parser->body_offt += j;
+			return 0;
 		}
 
 	}
@@ -433,15 +448,23 @@ static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_le
 	unsigned char *p, *n_start;
 	n_start = p = chunk;
 	size_t pos = 0;
+	size += parser->parsed;
 	while(  pos < size
 			&& isxdigit(*p)){
 		p++;
 		pos++;
 	}
 
-	if (pos == size) return -2; //NEED_MORE
+	if (pos == size){
+		parser->parsed += pos;
+		return -2; //NEED_MORE
+	}
+
 	if ((*p != '\r' && *p != '\n') && pos == 0) return -1; //ERROR
-	if ((size - pos) < 2) return -2; //NEED_MORE
+	if ((size - pos) < 2){ 
+		parser->parsed += pos;
+		return -2; //NEED_MORE
+	}
 
 	if(parser->parsed == 0){
 		if (*p == '\r') {
