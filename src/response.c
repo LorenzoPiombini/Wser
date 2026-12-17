@@ -327,6 +327,7 @@ int parse_chunked_body(unsigned char *chunk,
 					i += 2;
 					memmove(chunk + j, p + i, size - parser->remaining);
 					parser->state = CHUNK_SIZE;
+					parser->parsed = 0;
 					parser->n = parser->r = 0;
 					parser->remaining = 0;
 					i -= 2;
@@ -351,13 +352,19 @@ int parse_chunked_body(unsigned char *chunk,
 
 			parser->state = CHUNK_NEED_MORE;
 			parser->remaining = (size_t) parser->chunk_size - (size - i ) ;
+			parser->parsed = (int)i;
 
-			if (get_chunk(chunk + j,p + i,size - i) == -1){
+			// get chunk only if size is not 0
+			if (size - i > 0) {
+				if (get_chunk(chunk + j,p + i,size - i) == -1){
 				//TODO
+				}
+				j += (size - i);
+				memset(chunk + j, 0,chunk_size_len);
+				parser->body_offt += j;
 			}
-			j += (size - i);
+
 			memset(chunk + j, 0,chunk_size_len);
-			parser->body_offt += j;
 			return 0;	
 		}
 
@@ -380,6 +387,9 @@ int parse_chunked_body(unsigned char *chunk,
 			return 0;
 		}
 
+		// after memory consolidation, we can disregard 
+		// the chunk_size_len
+		i = j;
 		if (p[i] != '\r')  return -1;
 
 		i++;
@@ -407,8 +417,10 @@ int parse_chunked_body(unsigned char *chunk,
 						0,
 						size - (chunk_size_len + 2 + parser->chunk_size));
 				i = j;
+				continue;
+		} else if (size ==(chunk_size_len + 2 + parser->chunk_size)){
+				return 0;
 		}
-		continue;
 
 	}
 
