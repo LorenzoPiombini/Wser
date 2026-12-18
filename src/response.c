@@ -407,6 +407,10 @@ int parse_chunked_body(unsigned char *chunk,
 		// the chunk_size_len
 		i = j;
 		if (p[i] != '\r'){ 
+			if (size > i) {
+				if (size - i > 0) return -1;
+			}
+					
 			parser->state = CHUNK_CRLF;
 			parser->parsed = 0;
 			parser->body_offt += j;
