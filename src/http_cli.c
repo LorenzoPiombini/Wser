@@ -174,19 +174,19 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 							case CHUNK_NEED_MORE:
 								 if (old_body_offt < parser.body_offt)
 									 consumed = parser.body_offt;
-								 if (parser->parsed > 0
+								 if (parser.parsed > 0
 										 && parser.body_offt == 0
 										 && parser.remaining > 0)
 									 consumed = parser.body_offt;
-								 if (consumed != parser.body_offt)
-									 consumed = parser.body_offt;
+								 if (consumed != (ssize_t)parser.body_offt)
+									 consumed = (ssize_t)parser.body_offt;
 								 break;
 							case CHUNK_SIZE:
 								 if (old_body_offt < parser.body_offt)
 									 consumed = parser.body_offt + (parser.r != 0 ? parser.parsed : 0);
-								 if (consumed > parser.body_offt
+								 if (consumed > (ssize_t)parser.body_offt
 										 && parser.parsed == 0)
-									 consumed = parser.body_offt;
+									 consumed = (ssize_t)parser.body_offt;
 								 break;
 							case CHUNK_CRLF:
 									 consumed = parser.body_offt + parser.parsed;
@@ -241,19 +241,19 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						case CHUNK_NEED_MORE:
 								 if (old_body_offt < parser.body_offt)
 									 consumed = parser.body_offt;
-								 if (parser->parsed > 0
+								 if (parser.parsed > 0
 										 && parser.body_offt == 0
 										 && parser.remaining > 0)
-									 consumed = parser.body_offt;
-								 if (consumed != parser.body_offt)
-									 consumed = parser.body_offt;
+									 consumed = (ssize_t)parser.body_offt;
+								 if (consumed != (ssize_t)parser.body_offt)
+									 consumed = (ssize_t)parser.body_offt;
 								 break;
 						case CHUNK_SIZE:
 								 if (old_body_offt < parser.body_offt)
 									 consumed = parser.body_offt + (parser.r != 0 ? parser.parsed : 0);
-								 if (consumed > parser.body_offt
+								 if (consumed > (ssize_t)parser.body_offt
 										 && parser.parsed == 0)
-									 consumed = parser.body_offt;
+									 consumed = (ssize_t)parser.body_offt;
 								 break;
 						case CHUNK_CRLF:
 								 consumed = parser.body_offt + parser.parsed;
