@@ -83,10 +83,15 @@ static int feed(unsigned char *buffer, size_t *consumed,
 				&& parser->body_offt == 0
 				&& parser->remaining > 0)
 			*consumed = parser->body_offt;
+		if (*consumed != parser->body_offt)
+			*consumed = parser->body_offt;
 		break;
 	case CHUNK_SIZE:
 		if (old_body_offt < parser->body_offt)
 			*consumed = parser->body_offt + (parser->r != 0 ? parser->parsed : 0);
+		if (*consumed > parser->body_offt
+				&& parser->parsed == 0)
+			*consumed = parser->body_offt;
 		break;
 	case CHUNK_CRLF:
 		*consumed = parser->body_offt + parser->parsed;
