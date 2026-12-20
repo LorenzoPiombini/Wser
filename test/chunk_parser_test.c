@@ -31,6 +31,7 @@ static const struct test_case tests[] = {
 	{"bytewise",
 		{"4", "\r", "\n", "W", "i", "k", "i", "\r", "\n",
 		 "0", "\r", "\n", "\r", "\n"}, 14, 0},
+	{"more-chunk", {"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n"}, 1, 0},
 	{"malformed", {"4\r\nWikiXX0\r\n\r\n"}, 1, 1}
 };
 
@@ -107,7 +108,7 @@ static int feed(unsigned char *buffer, size_t *consumed,
 	return 0;
 }
 
-static int run_test(const struct test_case *test)
+static int run_test(const struct test_case *test, int n)
 {
 	unsigned char buffer[256] = {0};
 	struct Chunk_parser parser = {0};
@@ -130,11 +131,20 @@ static int run_test(const struct test_case *test)
 		return 1;
 	}
 
-	if (parser.state != CHUNK_DONE || parser.body_offt != 4 ||
-		memcmp(buffer, "Wiki", 4) != 0) {
+	if (n != 7 && (parser.state != CHUNK_DONE || parser.body_offt != 4 ||
+		memcmp(buffer, "Wiki", 4) != 0)) {
 		puts(RED "FAIL" RESET ": incorrect final state or decoded body");
 		return 1;
 	}
+
+	if (n == 7
+			&& (parser.state != CHUNK_DONE 
+				|| parser.body_offt != 9
+				|| memcmp(buffer,"Wikipedia",9) != 0)){
+		puts(RED "FAIL" RESET ": incorrect final state or decoded body");
+		return 1;
+	}
+
 
 	puts(GREEN "PASS" RESET ": decoded body is Wiki");
 	return 0;
@@ -163,7 +173,7 @@ static int run_split_at(size_t cut)
 	test.parts[1] = second;
 
 	printf("forced split after encoded byte %zu\n", cut);
-	return run_test(&test);
+	return run_test(&test,0);
 }
 
 static int run_sweep(void)
@@ -209,7 +219,7 @@ int main(int argc, char **argv)
 
 	for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); ++i) {
 		if (strcmp(argv[1], tests[i].name) == 0)
-			return run_test(&tests[i]);
+			return run_test(&tests[i],i);
 	}
 
 	fprintf(stderr, "unknown test: %s\n", argv[1]);
