@@ -11,6 +11,8 @@
 static char prog[] = "wser";
 static int header_end(unsigned char *buf, size_t buf_size);
 static int http_complete_message(unsigned char *buf, size_t buf_size); 
+static int allocate_chunk(struct Chunk_parser *parser, long size);
+static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_len,struct Chunk_parser *parser);
 
 int perform_http_request(char *URL, char *req, char **body, int options)
 {
@@ -149,26 +151,27 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						// Transfer-encoding
 						state.body = BODY_CHUNKED;
 						parser.state = CHUNK_SIZE;
-						parser.body_offt = (size_t)res.headers.h_size + 4;
+						size_t body_offt = (size_t)res.headers.h_size + 4;
 
 						// how may bytes we have ? 
 						// do we have only the headers?
 						// do we already have a chunked part of the message?
-						if(consumed - parser.body_offt == 0){ 
+						if(consumed - (ssize_t)body_offt == 0){ 
 							bread = 0;
 							continue;
-						} else if (parser.body_offt < bread){
+						} else if (body_offt < bread){
 							// we already have some chunked body
-							size_t old_body_offt = parser.body_offt;
-							if (parse_chunked_body (
-										pbuf + parser.body_offt,
-										(bread - parser.body_offt),
+							//size_t old_body_offt = parser.body_offt;
+							if (parse_chunked_body2(
+										pbuf ,
+										bread,
 										&parser) == -1){
 								free(pbuf - 8);
 								return -1;
 							}
 
 							int exit = 0;
+							/*
 							switch (parser.state) {
 							default: free(pbuf - 8); return -1;
 							case CHUNK_NEED_MORE:
@@ -198,6 +201,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 									 pbuf[consumed] = '\0';
 									 break;
 							}
+							*/
 							bread = 0;
 							if (exit) break;
 						}
@@ -226,9 +230,9 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						byte_to_read = res.headers.content_length - body_recieved;
 					bread = 0;
 				} else if (state.body == BODY_CHUNKED){
-					size_t old_body_offt = parser.body_offt;
-					if (parse_chunked_body(
-								pbuf + parser.body_offt,
+					//size_t old_body_offt = parser.body_offt;
+					if (parse_chunked_body2(
+								pbuf,
 								bread,
 								&parser) == -1){
 						free(pbuf -8);
@@ -236,6 +240,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					}
 
 					int exit = 0;
+					/*
 					switch (parser.state) {
 						default: free(pbuf - 8); return -1;
 						case CHUNK_NEED_MORE:
@@ -265,6 +270,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 								 pbuf[consumed] = '\0';
 								 break;
 					}
+					*/
 					bread = 0;
 					if (exit) break;
 				} else {
@@ -578,3 +584,472 @@ static int http_complete_message(unsigned char *buf, size_t buf_size,struct http
 	}
 }
 #endif
+static int allocate_chunk(struct Chunk_parser *parser, long size)
+{
+	if (!(parser->decoded_body)) {
+		long size_to_alloc = size > 0xFFFFU ? size : 0xFFFFU;
+		parser->decoded_body = malloc(size_to_alloc);
+		if (!parser->decoded_body) {
+			fprintf(stderr,"(%s): not enogh memory %s:%d\n",prog,__FILE__,__LINE__);
+			return -1;
+		}
+		memset(parser->decoded_body,0,size_to_alloc);
+		parser->memory_size = size_to_alloc;
+		return 0;
+	}
+	
+	if (size < 1) return -1;
+	if (size + (parser->decoded_body_offt - 1) > parser->memory_size){
+		long size_to_realloc = 0;
+		if (size > 0xFFFFU){
+			size_to_realloc = (long)size;
+		}else{
+			size_to_realloc = 0xFFFFU;
+		}
+
+		unsigned char *n = realloc(parser->decoded_body,parser->memory_size + size_to_realloc);
+		if (!n) {
+			fprintf(stderr,"(%s): not enogh memory %s:%d\n",prog,__FILE__,__LINE__);
+			return -1;
+		}
+		parser->decoded_body = n;
+		parser->memory_size += size_to_realloc;
+	}
+}
+
+// TODO:
+// this should do all the parsing job
+// if the chunk is complete then you consolidate the chunk in the main buffer
+// if the chunk is not complete should return that info to the caller
+// and the caller can loop or whatever needs to do!
+// the issue:
+//			* the fragment can be anywhere, 
+//				- the number that tell us how many byte the chunk is,
+//					can be broken-up in  different SSL_read_ex() or read()
+//				- the chunked data can be across different read aswell. 
+//              
+//		parse_chunked_body() needs to account for all this
+//
+	/*you have a number of bytes from the network*/
+	//you need to look for either:
+	/* (CRLF == "\r\n")
+			 chunked-body   = *chunk
+				               last-chunk
+						       trailer-section
+							   CRLF
+
+		where chunk is
+			 chunk   = chunk-size [ chunk-ext ] CRLF
+                      chunk-data CRLF
+
+		chunk-size     = 1*HEXDIG
+		last-chunk     = 1*("0") [ chunk-ext ] CRLF
+
+		chunk-data     = 1*OCTET ; a sequence of chunk-size octets
+	 */
+
+int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *parser)
+{
+	if (!chunk) return -1;
+
+	unsigned char *pchunk = chunk;
+	long s = 0;
+	int chunk_size_len = 0;
+	size_t i = 0;
+	while(i < size){
+	switch(parser->state){
+	default: return -1;
+	case CHUNK_NEED_MORE:
+		while(i < size && pchunk[i] != '\r') {
+			parser->decoded_body[parser->decoded_body_offt++] = pchunk[i++];
+		}
+		if (pchunk[i] != '\r'){
+			parser->state = CHUNK_NEED_MORE;
+			return 0;
+		}
+		break;
+	case CHUNK_SIZE:
+		s = get_chunk_size(pchunk + i,size,&chunk_size_len,parser);
+		if (s == -1) return -1;
+		if (s == -2) {
+			parser->state = CHUNK_SIZE;
+			return 0;	
+		}
+
+		if (s == 0){
+			parser->state = CHUNK_DONE;
+			return 0;
+		}
+		
+		if (s > 0){
+			if(allocate_chunk(parser,(long)s) == -1) return -1;
+
+			i += chunk_size_len;
+			while(i < size && pchunk[i] != '\r') {
+				parser->decoded_body[parser->decoded_body_offt++] = pchunk[i++];
+			}
+
+			if (pchunk[i] != '\r'){
+				parser->state = CHUNK_NEED_MORE;
+				return 0;
+			}
+			// here you are on \r
+			// if i + 1 <= size check for \n if no \n ERROR
+			if ((i + 1 <= size) && pchunk[i+1] != '\n') return -1;
+
+			if (i + 1 <= size 
+					&& pchunk[i + 1] == '\n'){
+				parser->state = CHUNK_SIZE;
+				parser->parsed = 0;
+				i + 2;
+				continue;
+			} 
+			parser->state = CHUNK_CRLF;
+			parser->parsed++;
+		}
+		
+		break;
+	case CHUNK_CRLF:
+		if (parser->parsed == 1){
+			if (*pchunk != '\n') return -1;
+		}
+		break;
+	}
+	}
+	return 0;
+}
+#if 0
+int parse_chunked_body(unsigned char *chunk,
+						size_t size, 
+						struct Chunk_parser *parser)
+{
+	
+	if(!chunk) return -1;
+
+	unsigned char *p = chunk;
+	unsigned char *cc = chunk;
+
+	size_t i = 0,j = 0;
+	while (i < size){
+		int chunk_size_len = 0;
+		long s = 0;
+		if (parser->state == CHUNK_SIZE
+				&&  parser->parsed >= 3) {
+			int b = 0 - (parser->parsed -1 );
+			s = get_chunk_size(p + b , parser->parsed,&chunk_size_len,parser);
+			if (s == -1) return -1;
+			if (s == -2) {
+				parser->state = CHUNK_SIZE;
+				parser->body_offt += j;
+				return 0;	
+			}
+			if (s == -3) {
+				int b = 0 - (parser->parsed - 1 );
+				s = get_chunk_size(p + b ,parser->parsed,&chunk_size_len,parser);
+
+				if (s == -1) return -1;
+				if (s == -2) return -1;
+				if (s == -3) return -1;
+			}
+			parser->chunk_size =  (size_t) s;
+			i += (size_t)chunk_size_len;
+			parser->parsed = 0;
+			if (s == 0){
+				parser->state = CHUNK_DONE;
+				parser->remaining = 0;
+				parser->body_offt += j;
+				return 0;
+			} 
+			parser->state = CHUNK_NEED_MORE;
+		}
+		if (parser->state == CHUNK_CRLF) {
+				if (parser->parsed == 0) {
+					if (size - i == 0) return 0;
+
+					if (p[i] != '\r') return -1;
+					parser->r = p[i];
+
+					i++;
+					parser->parsed = 1;
+				} else {
+					i += parser->parsed;
+					if (size + parser->parsed == 2) {
+						if(parser->r == '\r' 
+								&& p[i] == '\n'){
+							parser->parsed = 0;
+							parser->state = CHUNK_SIZE;
+							parser->remaining = 0;
+							parser->r = parser->n = 0;
+							memset(cc+ j, 0, 2);
+							return 0;
+						}
+					}
+				}
+				if (size -i == 0) return 0;
+				if (p[i] != '\n') return -1;
+				
+				i++;
+				parser->parsed = 0;
+				parser->state = CHUNK_SIZE;
+				parser->remaining = 0;
+				continue;
+		}
+
+		if (parser->state != CHUNK_NEED_MORE) {
+			s = get_chunk_size(p + i ,size - i,&chunk_size_len,parser);
+			if (s == -1) return -1;
+			if (s == -2) {
+				parser->state = CHUNK_SIZE;
+				parser->body_offt += j;
+				return 0;	
+			}
+
+			if (s == -3) {
+				int b = 0 - (parser->parsed - 1 );
+				s = get_chunk_size(p + b ,parser->parsed,&chunk_size_len,parser);
+
+				if (s == -1) return -1;
+				if (s == -2) return -1;
+				if (s == -3) return -1;
+			}
+			parser->chunk_size =  (size_t) s;
+			i += (size_t)chunk_size_len;
+			parser->parsed = 0;
+		} 
+
+		if (parser-> state != CHUNK_NEED_MORE && s == 0){
+			parser->state = CHUNK_DONE;
+			parser->parsed = 0;
+			parser->n = parser->r = 0;
+			parser->remaining = 0;
+			parser->body_offt += j;
+			return 0;
+		} 
+
+
+		int already_need_more = parser->state == CHUNK_NEED_MORE;
+		if (already_need_more) {
+			if (parser->remaining <=  size){
+				i += parser->remaining;
+				j += parser->remaining;
+
+				//if (get_chunk(chunk + j, p + i,parser->remaining ) == -1){
+				//TODO
+				//}
+
+				if (size - parser->remaining >= 2){
+					i += 2;
+					memmove(cc + j, p + i, size - parser->remaining);
+					parser->state = CHUNK_SIZE;
+					parser->parsed = 0;
+					parser->n = parser->r = 0;
+					parser->remaining = 0;
+					i -= 2;
+					size -= 2;
+					continue;
+				} else {
+					parser->state = CHUNK_CRLF;
+					parser->body_offt += j;
+					parser->remaining = 0;
+					return 0;
+				}
+			} else {
+				parser->state = CHUNK_NEED_MORE;
+				parser->remaining -=  size;
+				parser->body_offt += size;
+				return 0;
+			}
+		}
+
+		if (parser->chunk_size > size
+				|| parser->chunk_size + i > size){
+
+			parser->state = CHUNK_NEED_MORE;
+			parser->remaining = (size_t) parser->chunk_size - ((size > i) ? size - i  : 0);
+			parser->parsed = 0;
+
+			// get chunk only if size is not 0
+			// or i  < size)
+			if (size > i &&
+					size - i > 0) {
+				if (get_chunk(cc + j,p + i,size - i) == -1){
+				//TODO
+				}
+				j += (size - i);
+				memset(cc + j, 0,chunk_size_len);
+				parser->body_offt += j;
+			}
+			
+			memset(cc + j, 0,chunk_size_len);
+			return 0;	
+		}
+
+		if (get_chunk(cc + j, p + i,parser->chunk_size) == -1){
+			//TODO
+		}
+
+		j += parser->chunk_size;
+		i += parser->chunk_size;
+
+		// consolidate the memory
+		memmove(cc + j,
+				p + chunk_size_len  + parser->chunk_size,
+				size - (size_t)((p + chunk_size_len  + parser->chunk_size)-cc));
+
+		if (size - i == 0) {
+			parser->state = CHUNK_CRLF;
+			parser->parsed = 0;
+			parser->body_offt += j;
+			return 0;
+		}
+
+		// after memory consolidation, we can disregard 
+		// the chunk_size_len
+		i = j;
+		if (p[i] != '\r'){ 
+			if (size > i) {
+				if (size - i > 0) return -1;
+			}
+					
+			parser->state = CHUNK_CRLF;
+			parser->parsed = 0;
+			parser->body_offt += j;
+			return 0;
+		}
+
+		i++;
+
+		if (size - i == 0) {
+			parser->state = CHUNK_CRLF;
+			parser->parsed = 1;
+			parser->body_offt += j;
+			memset(cc + j + parser->parsed,
+					0,
+					size - (chunk_size_len + parser->chunk_size));
+			return 0;
+		}
+
+		if (p[i] != '\n') {
+			parser->state = CHUNK_CRLF;
+			parser->parsed = 1;
+			parser->body_offt += j;
+			return 0;
+		}
+
+		i++;
+		parser->state = CHUNK_SIZE;
+		parser->parsed = 0;
+		if (size > (chunk_size_len + 2 + parser->chunk_size)){
+				memmove(cc + j,
+					p +  2 + parser->chunk_size,
+					size - (size_t)((p +  2 + parser->chunk_size) - cc));
+				memset(cc + j + (size - (size_t)(parser->chunk_size + 2 + chunk_size_len)),
+						0,
+						chunk_size_len + 2);
+				parser->body_offt += j;
+				i = j;
+				cc += j;
+				p = cc;
+				i = j = 0;
+				continue;
+		} else if (size ==(chunk_size_len + 2 + parser->chunk_size)){
+			memset(cc + j,0 , 2);
+			parser->n = parser->r = 0;	
+			parser->body_offt += j;
+			return 0;
+		}
+
+	}
+
+	parser->body_offt += j;
+	return 0;
+}
+#endif
+static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_len,struct Chunk_parser *parser)
+{
+	unsigned char *p, *n_start;
+	n_start = p = chunk;
+	size_t pos = 0;
+	size += parser->parsed;
+	while(  pos < size
+			&& isxdigit(*p)){
+		p++;
+		pos++;
+	}
+
+	if (pos == size){
+		parser->parsed += pos;
+		return -2; //NEED_MORE
+	}
+
+	if ((*p != '\r' && *p != '\n') && pos == 0) return -1; //ERROR
+	if ((size - pos) < 2){ 
+		parser->parsed += pos;
+		return -2; //NEED_MORE
+	}
+
+	if(parser->parsed == 0){
+		if (*p == '\r') {
+			if (*(p + 1) == '\n') goto get_size;
+			parser->r = (char)*p;
+			parser->parsed++;	
+			parser->parsed += pos;
+			return -2;
+		}
+
+		if (*(p + 1) == '\n') {
+			parser->parsed++;
+			parser->n = (char)*p;
+			return -3;
+		}
+		if (isxdigit(*(p - 1))) {
+			parser->parsed++;
+			return -2;
+		}
+		return -1; //ERROR
+	}
+
+	if(parser->parsed > 0){
+		if (!parser->r && *p == '\r') {
+			if (*(p + 1) == '\n') goto get_size;
+			parser->r = '\r';
+			parser->parsed++;
+			parser->parsed += pos;
+			return -2;
+		}
+
+		if ((parser->r && !parser->n) && *p == '\n') {
+			parser->parsed++;
+			return -3;
+		}
+
+		//let see
+	}
+
+get_size:
+	int n_size = (int)(p - chunk);
+	*chunk_size_len = n_size +2;
+
+	char n[n_size+1];
+	memset(n,0,n_size+1);
+	memcpy(n,n_start,n_size);
+
+	errno = 0;
+	long bytes = strtol(n,NULL,16);
+	if (bytes < 0 || (errno == EINVAL || errno == ERANGE)) {
+		fprintf(stderr,"(%s): cannot  read chuncked size value\n",prog);
+		return -1;
+	}
+
+	return bytes;
+
+}
+
+void clear_chunk_parser(struct Chunk_parser *parser)
+{
+	parser->state = CHUNK_SIZE;
+	parser->parsed =0;
+	parser->r = parser->n = 0;
+	memset(parser->decoded_body,0,parser->memory_size);
+
+}

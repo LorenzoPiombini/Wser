@@ -1,6 +1,7 @@
 #ifndef _HTTP_H_ 
 #define _HTTP_H_ 
 
+#include <ctype.h>
 enum body_mode{
 	BODY_NONE,
 	BODY_FIXED_LENGTH,
@@ -30,13 +31,14 @@ enum chunk_state{
 	CHUNK_DONE,
 	CHUNK_NEED_MORE
 };
+
 struct Chunk_parser{
 	enum chunk_state state;
 	int parsed;
 	char r,n;
-	size_t chunk_size;
-	size_t remaining;
-	size_t body_offt;
+	long decoded_body_offt; // implies also the size 
+	unsigned char *decoded_body;
+	long memory_size;
 };
 
 struct http_state_m {
@@ -44,4 +46,6 @@ struct http_state_m {
 };
 
 int perform_http_request(char *URL, char *req, char **body,int options);
+int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *parser);
+void clear_chunk_parser(struct Chunk_parser *parser);
 #endif
