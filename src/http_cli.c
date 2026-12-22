@@ -660,13 +660,34 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 	switch(parser->state){
 	default: return -1;
 	case CHUNK_NEED_MORE:
-		while(i < size && pchunk[i] != '\r') {
-			parser->decoded_body[parser->decoded_body_offt++] = pchunk[i++];
+		if (parser->decoded_body_offt){
+			parser->parsed += parser->decoded_body_offt;
 		}
-		if (pchunk[i] != '\r'){
+
+		size += parser->parsed + parser->decoded_body_offt;
+
+		while(parser->parsed < size && pchunk[parser->parsed] != '\r') {
+			parser->decoded_body[parser->decoded_body_offt++] = pchunk[parser->parsed++];
+		}
+
+		if (pchunk[parser->parsed] != '\r'){
 			parser->state = CHUNK_NEED_MORE;
 			return 0;
 		}
+
+		if ((parser->parsed + 1 <= size) && pchunk[parser->parsed + 1] != '\n') return -1;
+
+		if (parser->parsed + 1 <= size 
+				&& pchunk[parser->parsed + 1] == '\n'){
+			parser->state = CHUNK_SIZE;
+			parser->parsed = 0;
+			parser->parsed += 2;
+			i = parser->parsed;
+			continue;
+		} 
+		parser->state = CHUNK_CRLF;
+		parser->parsed++;
+		i = parser->parsed;
 		break;
 	case CHUNK_SIZE:
 		s = get_chunk_size(pchunk + i,size,&chunk_size_len,parser);
@@ -685,19 +706,29 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 			if(allocate_chunk(parser,(long)s) == -1) return -1;
 
 			i += chunk_size_len;
+			parser->parsed += i;
 			while(i < size && pchunk[i] != '\r') {
 				parser->decoded_body[parser->decoded_body_offt++] = pchunk[i++];
 			}
 
-			if (pchunk[i] != '\r'){
+			if (parser->decoded_body_offt > (size_t)s) return -1;
+			if (pchunk[i] != '\r' 
+					&& parser->decoded_body_offt < s){
 				parser->state = CHUNK_NEED_MORE;
 				return 0;
 			}
+			
+			if (pchunk[i] != '\r' 
+					&& parser->decoded_body_offt == (size_t)s){
+				parser->state = CHUNK_CRLF;
+				return 0;
+			}
+
 			// here you are on \r
 			// if i + 1 <= size check for \n if no \n ERROR
-			if ((i + 1 <= size) && pchunk[i+1] != '\n') return -1;
+			if ((i + 1 <= size - 1) && pchunk[i+1] != '\n') return -1;
 
-			if (i + 1 <= size 
+			if (((i + 1) <= (size - 1))
 					&& pchunk[i + 1] == '\n'){
 				parser->state = CHUNK_SIZE;
 				parser->parsed = 0;
@@ -706,14 +737,35 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 			} 
 			parser->state = CHUNK_CRLF;
 			parser->parsed++;
+			return 0;
 		}
 		
 		break;
 	case CHUNK_CRLF:
-		if (parser->parsed == 1){
-			if (*pchunk != '\n') return -1;
+		size += (parser->parsed + parser->decoded_body_offt);
+		if (size > 1 
+				&& pchunk[parser->parsed + parser->decoded_body_offt] == '\r'
+				&& pchunk[parser->parsed + parser->decoded_body_offt + 1] == '\n'){
+			parser->state = CHUNK_SIZE;
+			i = ((parser->parsed++) + parser->decoded_body_offt);
+			if (i == size - 1) return 0;
+			continue;
 		}
-		break;
+
+		if (pchunk[parser->parsed + parser->decoded_body_offt] == '\n') {
+			parser->state = CHUNK_SIZE;
+			i = ((parser->parsed++) + parser->decoded_body_offt);
+			if (i == size - 1) return 0;
+			continue;
+		}
+
+		if (pchunk[parser->parsed + parser->decoded_body_offt] == '\r') {
+			parser->state = CHUNK_CRLF;
+			i = ((parser->parsed++) + parser->decoded_body_offt);
+			if (i == size - 1) return 0;
+			continue;
+		}
+		return -1;
 	}
 	}
 	return 0;
@@ -1047,9 +1099,6 @@ get_size:
 
 void clear_chunk_parser(struct Chunk_parser *parser)
 {
-	parser->state = CHUNK_SIZE;
-	parser->parsed =0;
-	parser->r = parser->n = 0;
-	memset(parser->decoded_body,0,parser->memory_size);
-
+	free(parser->decoded_body);
+	memset(parser,0,sizeof *parser);
 }
