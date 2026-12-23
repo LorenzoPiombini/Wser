@@ -36,6 +36,7 @@ struct Chunk_parser{
 	enum chunk_state state;
 	int parsed;
 	int size_start_at;
+	long this_chunk_size;
 	long decoded_body_offt; // implies also the size 
 	unsigned char *decoded_body;
 	long memory_size;

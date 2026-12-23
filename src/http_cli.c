@@ -164,8 +164,8 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 							// we already have some chunked body
 							//size_t old_body_offt = parser.body_offt;
 							if (parse_chunked_body2(
-										pbuf ,
-										bread,
+										pbuf + body_offt,
+										bread - body_offt,
 										&parser) == -1){
 								free(pbuf - 8);
 								return -1;
@@ -175,6 +175,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 								bread = 0;
 								break;
 							}
+							bread = 0;
 						}
 						continue;
 					}else{
@@ -203,16 +204,18 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 				} else if (state.body == BODY_CHUNKED){
 					//size_t old_body_offt = parser.body_offt;
 					if (parse_chunked_body2(
-								pbuf,
+								pbuf + res.headers.h_size + 4,
 								bread,
 								&parser) == -1){
 						free(pbuf -8);
 						return -1;
 					}
+
 					if (parser.state == CHUNK_DONE) {
 						bread = 0;
 						break;
 					}
+					bread = 0;
 				} else {
 					if (byte_to_read - bread > 0 ) byte_to_read -= bread;
 					bread = 0;
@@ -603,8 +606,12 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 	case CHUNK_NEED_MORE:
 		size += parser->parsed;
 
-		while(parser->parsed < size && pchunk[parser->parsed] != '\r') {
+		while(parser->parsed +  1 <= size 
+				&& parser->this_chunk_size > 0
+				&& (pchunk[parser->parsed] != '\r'
+					|| pchunk[parser->parsed + 1] != '\n')) {
 			parser->decoded_body[parser->decoded_body_offt++] = pchunk[parser->parsed++];
+			parser->this_chunk_size--;
 		}
 
 		if (pchunk[parser->parsed] != '\r'){
@@ -643,17 +650,23 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 		}
 		
 		if (s > 0){
+			parser->this_chunk_size = s;
 			if(allocate_chunk(parser,(long)s) == -1) return -1;
 
 			i += chunk_size_len;
 			
-			while(parser->parsed < size 
-					&& pchunk[parser->parsed] != '\r') {
+			while(parser->parsed + 1 <= size 
+					&& chunk_veryfier < s
+					&& (pchunk[parser->parsed] != '\r'
+						|| pchunk[parser->parsed + 1] != '\n')) {
 				parser->decoded_body[parser->decoded_body_offt++] = pchunk[parser->parsed++];
 				chunk_veryfier++;
 			}
 
-			if (chunk_veryfier > (size_t)s) return -1;
+			if (parser->parsed < size 
+					&& chunk_veryfier == s 
+					&& pchunk[parser->parsed] != '\r') return -1;
+
 			chunk_veryfier = 0;
 			if (pchunk[parser->parsed] != '\r' 
 					&& parser->decoded_body_offt < s){
@@ -672,11 +685,14 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 			// if i + 1 <= size check for \n if no \n ERROR
 			if ((parser->parsed <= size - 1) && pchunk[parser->parsed] != '\n') return -1;
 
+			
 			if (parser->parsed <= (size - 1)
 					&& pchunk[parser->parsed] == '\n'){
+				
 				parser->state = CHUNK_SIZE;
 				parser->parsed++;
 				i + 2;
+				if ((size_t)parser->parsed == size) return 0;
 				continue;
 			} 
 			parser->state = CHUNK_CRLF;
@@ -690,7 +706,7 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 				&& pchunk[parser->parsed + parser->decoded_body_offt] == '\r'
 				&& pchunk[parser->parsed + parser->decoded_body_offt + 1] == '\n'){
 			parser->state = CHUNK_SIZE;
-			i = ((parser->parsed++) + parser->decoded_body_offt);
+			i = parser->parsed++;
 			if (i == size - 1) return 0;
 			continue;
 		}
