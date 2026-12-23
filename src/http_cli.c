@@ -170,40 +170,10 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 								return -1;
 							}
 
-							int exit = 0;
-							/*
-							switch (parser.state) {
-							default: free(pbuf - 8); return -1;
-							case CHUNK_NEED_MORE:
-								 if (old_body_offt < parser.body_offt)
-									 consumed = parser.body_offt;
-								 if (parser.parsed > 0
-										 && parser.body_offt == 0
-										 && parser.remaining > 0)
-									 consumed = parser.body_offt;
-								 if (consumed != (ssize_t)parser.body_offt)
-									 consumed = (ssize_t)parser.body_offt;
-								 break;
-							case CHUNK_SIZE:
-								 if (old_body_offt < parser.body_offt)
-									 consumed = parser.body_offt + (parser.r != 0 ? parser.parsed : 0);
-								 if (consumed > (ssize_t)parser.body_offt
-										 && parser.parsed == 0)
-									 consumed = (ssize_t)parser.body_offt;
-								 break;
-							case CHUNK_CRLF:
-									 consumed = parser.body_offt + parser.parsed;
-									 break;
-							case CHUNK_TRAILER:
-							case CHUNK_DONE:
-									 exit = 1;
-									 consumed = parser.body_offt;
-									 pbuf[consumed] = '\0';
-									 break;
+							if (parser.state == CHUNK_DONE) {
+								bread = 0;
+								break;
 							}
-							*/
-							bread = 0;
-							if (exit) break;
 						}
 						continue;
 					}else{
@@ -238,41 +208,10 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 						free(pbuf -8);
 						return -1;
 					}
-
-					int exit = 0;
-					/*
-					switch (parser.state) {
-						default: free(pbuf - 8); return -1;
-						case CHUNK_NEED_MORE:
-								 if (old_body_offt < parser.body_offt)
-									 consumed = parser.body_offt;
-								 if (parser.parsed > 0
-										 && parser.body_offt == 0
-										 && parser.remaining > 0)
-									 consumed = (ssize_t)parser.body_offt;
-								 if (consumed != (ssize_t)parser.body_offt)
-									 consumed = (ssize_t)parser.body_offt;
-								 break;
-						case CHUNK_SIZE:
-								 if (old_body_offt < parser.body_offt)
-									 consumed = parser.body_offt + (parser.r != 0 ? parser.parsed : 0);
-								 if (consumed > (ssize_t)parser.body_offt
-										 && parser.parsed == 0)
-									 consumed = (ssize_t)parser.body_offt;
-								 break;
-						case CHUNK_CRLF:
-								 consumed = parser.body_offt + parser.parsed;
-								 break;
-						case CHUNK_TRAILER:
-						case CHUNK_DONE:
-								 exit = 1;
-								 consumed = parser.body_offt;
-								 pbuf[consumed] = '\0';
-								 break;
+					if (parser.state == CHUNK_DONE) {
+						bread = 0;
+						break;
 					}
-					*/
-					bread = 0;
-					if (exit) break;
 				} else {
 					if (byte_to_read - bread > 0 ) byte_to_read -= bread;
 					bread = 0;
