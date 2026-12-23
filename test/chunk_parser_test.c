@@ -11,6 +11,7 @@
 #define YELLOW	ESCAPE "0;33m"	
 #define PURPLE	ESCAPE "0;35m"
 
+char **proxies = NULL; // compiler shut up!
 struct test_case {
 	const char *name;
 	const char *parts[16];
@@ -53,24 +54,22 @@ static int feed(unsigned char *buffer, size_t *consumed,
 		struct Chunk_parser *parser, const char *part, size_t number)
 {
 	size_t length = strlen(part);
-	size_t old_body_offt = parser->body_offt;
 	int result;
 
 	memcpy(buffer + *consumed, part, length);
 	*consumed += length;
 
 	printf(PURPLE "part %zu before: bytes=%zu consumed=%zu state=%s "
-		"body=%zu remaining=%zu parsed=%d\n" RESET,
+		"body=%zu parsed=%d\n" RESET,
 		number, length, *consumed, state_name(parser->state),
-		parser->body_offt, parser->remaining, parser->parsed);
+		parser->decoded_body_offt,parser->parsed);
 
-	result = parse_chunked_body(
-		buffer + parser->body_offt, length, parser);
+	result = parse_chunked_body2(buffer,length, parser);
 
-	printf(PURPLE "part %zu after:  result=%d state=%s body=%zu "
-		"remaining=%zu parsed=%d\n" RESET,
-		number, result, state_name(parser->state),
-		parser->body_offt, parser->remaining, parser->parsed);
+	printf(PURPLE "part %zu after: bytes=%zu consumed=%zu state=%s "
+		"body=%zu parsed=%d\n" RESET,
+		number, length, *consumed, state_name(parser->state),
+		parser->decoded_body_offt,parser->parsed);
 
 	if (result == -1)
 		return -1;
@@ -78,28 +77,13 @@ static int feed(unsigned char *buffer, size_t *consumed,
 	/* Match the bookkeeping currently used by perform_http_request(). */
 	switch (parser->state) {
 	case CHUNK_NEED_MORE:
-		if (old_body_offt < parser->body_offt)
-			*consumed = parser->body_offt;
-		if (parser->parsed > 0
-				&& parser->body_offt == 0
-				&& parser->remaining > 0)
-			*consumed = parser->body_offt;
-		if (*consumed != parser->body_offt)
-			*consumed = parser->body_offt;
 		break;
 	case CHUNK_SIZE:
-		if (old_body_offt < parser->body_offt)
-			*consumed = parser->body_offt + (parser->r != 0 ? parser->parsed : 0);
-		if (*consumed > parser->body_offt
-				&& parser->parsed == 0)
-			*consumed = parser->body_offt;
 		break;
 	case CHUNK_CRLF:
-		*consumed = parser->body_offt + parser->parsed;
 		break;
 	case CHUNK_TRAILER:
 	case CHUNK_DONE:
-		*consumed = parser->body_offt;
 		break;
 	default:
 		return -1;
@@ -118,9 +102,11 @@ static int run_test(const struct test_case *test, int n)
 		if (feed(buffer, &consumed, &parser, test->parts[i], i) == -1) {
 			if (test->should_reject) {
 				puts(GREEN "PASS" RESET ": malformed input rejected");
+				clear_chunk_parser(&parser);
 				return 0;
 			}
 			puts(RED "FAIL" RESET ": valid input rejected");
+			clear_chunk_parser(&parser);
 			return 1;
 		}
 		if (parser.state == CHUNK_DONE) break;
@@ -128,25 +114,29 @@ static int run_test(const struct test_case *test, int n)
 
 	if (test->should_reject) {
 		puts(RED"FAIL" RESET ": malformed input accepted");
+		clear_chunk_parser(&parser);
 		return 1;
 	}
 
-	if (n != 7 && (parser.state != CHUNK_DONE || parser.body_offt != 4 ||
-		memcmp(buffer, "Wiki", 4) != 0)) {
+	if (n != 7 && (parser.state != CHUNK_DONE || parser.decoded_body_offt != 4 ||
+		memcmp(parser.decoded_body, "Wiki", 4) != 0)) {
 		puts(RED "FAIL" RESET ": incorrect final state or decoded body");
+		clear_chunk_parser(&parser);
 		return 1;
 	}
 
 	if (n == 7
 			&& (parser.state != CHUNK_DONE 
-				|| parser.body_offt != 9
-				|| memcmp(buffer,"Wikipedia",9) != 0)){
+				|| parser.decoded_body_offt != 9
+				|| memcmp(parser.decoded_body,"Wikipedia",9) != 0)){
 		puts(RED "FAIL" RESET ": incorrect final state or decoded body");
+		clear_chunk_parser(&parser);
 		return 1;
 	}
 
 
 	puts(GREEN "PASS" RESET ": decoded body is Wiki");
+	clear_chunk_parser(&parser);
 	return 0;
 }
 
