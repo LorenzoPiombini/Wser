@@ -13,6 +13,7 @@ static int header_end(unsigned char *buf, size_t buf_size);
 static int http_complete_message(unsigned char *buf, size_t buf_size); 
 static int allocate_chunk(struct Chunk_parser *parser, long size);
 static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_len,struct Chunk_parser *parser);
+static char *state_name(int state);
 
 int perform_http_request(char *URL, char *req, char **body, int options)
 {
@@ -268,6 +269,16 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					continue;
 				}
 			} else {
+				printf( "chunk parser is \n"
+						"state\t->\t%s\n"
+						"parsed\t->\t%d\n"
+						"this_chunk_size\t->\t%ld\n"
+						"decoded_body_offt\t->\t%ld\n",
+						state_name(parser.state),
+						parser.parsed,
+						parser.this_chunk_size,
+						parser.decoded_body_offt);
+
 				printf(	"counter is %d\n"
 						"in here\n"
 						"consumed is %ld\n"
@@ -609,9 +620,9 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 	switch(parser->state){
 	default: return -1;
 	case CHUNK_NEED_MORE:
-		size += parser->parsed;
+		size_t end = size + parser->parsed;
 
-		while(parser->parsed +  1 <= size 
+		while(parser->parsed + 1 <= end 
 				&& parser->this_chunk_size > 0){
 			parser->decoded_body[parser->decoded_body_offt++] = pchunk[parser->parsed++];
 			parser->this_chunk_size--;
@@ -619,10 +630,10 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 
 		if (parser->this_chunk_size == 0 ){
 			parser->state = CHUNK_CRLF;
-			if (parser->parsed < size){
+			if (parser->parsed < end){
 				if (pchunk[parser->parsed] != '\r') return -1;
 				if (pchunk[parser->parsed] == '\r') parser->parsed++;	
-				if (parser->parsed == size){
+				if (parser->parsed == end){
 					parser->state = CHUNK_CRLF;
 					i = parser->parsed;
 					continue;
@@ -630,7 +641,7 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 				if (pchunk[parser->parsed] == '\n'){
 					parser->state = CHUNK_SIZE;
 					i = (parser->parsed++);
-					if (parser->parsed == size) return 0;
+					if (parser->parsed == end) return 0;
 					continue;
 				}
 				continue;
@@ -1036,6 +1047,15 @@ get_size:
 	return bytes;
 }
 
+static char *state_name(int state)
+{
+	switch(state){
+		case CHUNK_SIZE: return "CHUNK_SIZE";
+		case CHUNK_CRLF: return "CHUNK_CRLF";
+		case CHUNK_NEED_MORE: return "CHUNK_NEED_MORE";
+		case CHUNK_DONE: return "CHUNK_DONE";
+	}
+}
 void clear_chunk_parser(struct Chunk_parser *parser)
 {
 	free(parser->decoded_body);
