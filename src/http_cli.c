@@ -103,6 +103,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 	struct Response res = {0};
 	res.headers.content_length = -1;
 	struct Chunk_parser parser = {0};
+	init_chunk_parser(&parser);
 	struct http_state_m state = {0}; 
 	size_t byte_to_read = BASE_BUFFER_CLIENT_RESPONSE;
 	if(ssl_client){ /*HTTPS*/
@@ -446,6 +447,7 @@ http_mem:
 	else
 		printf("\033[0;31mFAILED\033[0;m\n");
 	free(pbuf - 8);
+	clear_chunk_parser(&parser);
 	return 0;
 }
 
