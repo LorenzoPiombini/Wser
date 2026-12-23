@@ -106,6 +106,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 	init_chunk_parser(&parser);
 	struct http_state_m state = {0}; 
 	size_t byte_to_read = BASE_BUFFER_CLIENT_RESPONSE;
+	int counter = 0; // only debug purpose
 	if(ssl_client){ /*HTTPS*/
 		/*send the request*/
 		size_t bwritten = 0;
@@ -120,6 +121,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 		int ret = 0, h = 0, h_size = 0;
 		for(;;) {
 			ret = SSL_read_ex(ssl_client,pbuf + consumed,byte_to_read,&bread);
+			counter++;
 			if(ret == 1) {
 				// check for header
 				consumed += bread;
@@ -266,13 +268,15 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					continue;
 				}
 			} else {
-				printf(	"in here\n"
+				printf(	"counter is %d\n"
+						"in here\n"
 						"consumed is %ld\n"
 						"C-L is %ld\n"
-						"r = %d\n",consumed,
+						"r = %d\n",counter,consumed,
 						res.headers.content_length,
 						r);
 
+				clear_chunk_parser(&parser);
 				free(pbuf - 8);
 				return -1;
 			}
@@ -626,14 +630,16 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 				if (pchunk[parser->parsed] == '\n'){
 					parser->state = CHUNK_SIZE;
 					i = (parser->parsed++);
+					if (parser->parsed == size) return 0;
 					continue;
 				}
-				return 0;
+				continue;
 			}
 
 			if (pchunk[parser->parsed] == '\r') parser->parsed++;	
 			parser->state = CHUNK_CRLF;
-			return 0;
+			i = parser->parsed;
+			continue;
 		}
 		return 0;
 	case CHUNK_SIZE:
@@ -675,6 +681,7 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 					if (pchunk[parser->parsed] == '\n'){
 						parser->state = CHUNK_SIZE;
 						i = (parser->parsed++);
+						if (parser->parsed == size) return 0;
 						continue;
 					}
 					continue;
@@ -699,7 +706,8 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 				&& pchunk[parser->parsed] == '\r'
 				&& pchunk[parser->parsed + 1] == '\n'){
 			parser->state = CHUNK_SIZE;
-			i = parser->parsed++;
+			parser->parsed += 2;
+			i = parser->parsed;
 			if (i == size - 1) return 0;
 			continue;
 		}

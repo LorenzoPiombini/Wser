@@ -20,6 +20,7 @@ struct test_case {
 };
 
 static const char split_wire[] = "4\r\nWiki\r\n0\r\n\r\n";
+static const char split_wire2[] = "4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n";
 
 static const struct test_case tests[] = {
 	{"complete", {"4\r\nWiki\r\n0\r\n\r\n"}, 1, 0},
@@ -33,6 +34,7 @@ static const struct test_case tests[] = {
 		{"4", "\r", "\n", "W", "i", "k", "i", "\r", "\n",
 		 "0", "\r", "\n", "\r", "\n"}, 14, 0},
 	{"more-chunk", {"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n"}, 1, 0},
+	{"multi-split-after-data",{"4\r\nWiki", "\r\n5\r\npedia\r\n0\r\n\r\n"},2, 0},
 	{"malformed", {"4\r\nWikiXX0\r\n\r\n"}, 1, 1}
 };
 
@@ -103,14 +105,14 @@ static int run_test(const struct test_case *test, int n)
 		return 1;
 	}
 
-	if (n != 7 && (parser.state != CHUNK_DONE || parser.decoded_body_offt != 4 ||
+	if ((n != 7 && n != 8) && (parser.state != CHUNK_DONE || parser.decoded_body_offt != 4 ||
 		memcmp(parser.decoded_body, "Wiki", 4) != 0)) {
 		puts(RED "FAIL" RESET ": incorrect final state or decoded body");
 		clear_chunk_parser(&parser);
 		return 1;
 	}
 
-	if (n == 7
+	if ((n == 7 || n == 8)
 			&& (parser.state != CHUNK_DONE 
 				|| parser.decoded_body_offt != 9
 				|| memcmp(parser.decoded_body,"Wikipedia",9) != 0)){
@@ -125,16 +127,31 @@ static int run_test(const struct test_case *test, int n)
 	return 0;
 }
 
-static int run_split_at(size_t cut)
+static int run_split_at(size_t cut, int wire_type)
 {
-	char first[sizeof(split_wire)] = {0};
-	char second[sizeof(split_wire)] = {0};
+	size_t size = 0;
+	if (wire_type)
+		size = sizeof(split_wire2);
+	else
+		size = sizeof(split_wire);
+
+	char first[size];
+	char second[size];
+
+	memset(first,0,size);
+	memset(second,0,size);
+
 	struct test_case test = {
 		.name = "split-at",
 		.part_count = 2,
 		.should_reject = 0
 	};
-	size_t wire_size = sizeof(split_wire) - 1;
+
+	size_t wire_size = 0;
+	if (wire_type)
+		wire_size  = sizeof(split_wire2) - 1;
+	else
+		wire_size  = sizeof(split_wire) - 1;
 
 	if (cut == 0 || cut >= wire_size) {
 		fprintf(stderr, "split position must be between 1 and %zu\n",
@@ -142,8 +159,13 @@ static int run_split_at(size_t cut)
 		return 2;
 	}
 
-	memcpy(first, split_wire, cut);
-	memcpy(second, split_wire + cut, wire_size - cut);
+	if (wire_type){
+		memcpy(first, split_wire2, cut);
+		memcpy(second, split_wire2 + cut, wire_size - cut);
+	} else {
+		memcpy(first, split_wire, cut);
+		memcpy(second, split_wire + cut, wire_size - cut);
+	}
 	test.parts[0] = first;
 	test.parts[1] = second;
 
@@ -151,14 +173,19 @@ static int run_split_at(size_t cut)
 	return run_test(&test,0);
 }
 
-static int run_sweep(void)
+static int run_sweep(int wire_type)
 {
-	size_t wire_size = sizeof(split_wire) - 1;
+	size_t wire_size = 0;
+	if (wire_type)
+		wire_size  = sizeof(split_wire2) - 1;
+	else
+		wire_size  = sizeof(split_wire) - 1;
+
 	int failures = 0;
 
 	for (size_t cut = 1; cut < wire_size; ++cut) {
 		printf("\n--- split position %zu ---\n", cut);
-		if (run_split_at(cut) != 0)
+		if (run_split_at(cut,wire_type) != 0)
 			failures++;
 	}
 
@@ -170,7 +197,10 @@ static int run_sweep(void)
 int main(int argc, char **argv)
 {
 	if (argc == 2 && strcmp(argv[1], "sweep") == 0)
-		return run_sweep();
+		return run_sweep(0);
+
+	if (argc == 2 && strcmp(argv[1], "sweepM") == 0)
+		return run_sweep(1);
 
 	if (argc == 3 && strcmp(argv[1], "split-at") == 0) {
 		char *end = NULL;
@@ -180,7 +210,7 @@ int main(int argc, char **argv)
 			fprintf(stderr, "invalid split position: %s\n", argv[2]);
 			return 2;
 		}
-		return run_split_at((size_t)cut);
+		return run_split_at((size_t)cut,0);
 	}
 
 	if (argc != 2) {
