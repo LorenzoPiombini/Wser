@@ -653,7 +653,7 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 	if (!chunk) return -1;
 
 	unsigned char *pchunk = chunk;
-	long s = 0;
+	long s = 0, chunk_veryfier = 0;
 	int chunk_size_len = 0;
 	size_t i = 0;
 	while(i < size){
@@ -689,7 +689,7 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 		parser->state = CHUNK_CRLF;
 		return 0;
 	case CHUNK_SIZE:
-		s = get_chunk_size(pchunk + i,size,&chunk_size_len,parser);
+		s = get_chunk_size(pchunk,size,&chunk_size_len,parser);
 		if (s == -1) return -1;
 		if (s == -2) {
 			parser->state = CHUNK_SIZE;
@@ -709,9 +709,11 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 			while(parser->parsed < size 
 					&& pchunk[parser->parsed] != '\r') {
 				parser->decoded_body[parser->decoded_body_offt++] = pchunk[parser->parsed++];
+				chunk_veryfier++;
 			}
 
-			if (parser->decoded_body_offt > (size_t)s) return -1;
+			if (chunk_veryfier > (size_t)s) return -1;
+			chunk_veryfier = 0;
 			if (pchunk[parser->parsed] != '\r' 
 					&& parser->decoded_body_offt < s){
 				parser->state = CHUNK_NEED_MORE;
@@ -732,6 +734,7 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 			if (parser->parsed <= (size - 1)
 					&& pchunk[parser->parsed] == '\n'){
 				parser->state = CHUNK_SIZE;
+				parser->parsed++;
 				i + 2;
 				continue;
 			} 
@@ -1016,13 +1019,22 @@ int parse_chunked_body(unsigned char *chunk,
 	return 0;
 }
 #endif
+
+void init_chunk_parser(struct Chunk_parser *parser)
+{
+	memset(parser,0,sizeof *parser);
+	parser->size_start_at = -1;
+}
+
 static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_len,struct Chunk_parser *parser)
 {
 	unsigned char *p, *n_start;
-	n_start = chunk;
+	if (parser->size_start_at == -1)
+		parser->size_start_at = (chunk + parser->parsed) - chunk;
+
 	p = chunk + parser->parsed;
 	size += parser->parsed;
-	while(  parser->parsed < size
+	while(parser->parsed < size
 			&& isxdigit(*p)){
 		p++;
 		parser->parsed++;
@@ -1031,11 +1043,15 @@ static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_le
 	if (parser->parsed == size) return -2; //NEED_MORE
 
 	if ((*p != '\r' && *p != '\n') && parser->parsed == 0) return -1; //ERROR
-	if (*p == '\r') parser->parsed++;
+	if (*p == '\r') {
+		parser->parsed++;
+	}
+
 	if (*(p + 1) == '\n'){
 		parser->parsed++;
 		goto get_size;
 	}
+
 	if (*p == '\n'){
 		parser->parsed++;
 		goto get_size;
@@ -1043,8 +1059,9 @@ static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_le
 	if (parser->parsed == size ) return -2;
 
 get_size:
-	int n_size = (int)(p - chunk);
-	*chunk_size_len = n_size +2;
+	n_start = chunk + parser->size_start_at;
+	int n_size = (int)(p - (chunk + parser->size_start_at));
+	*chunk_size_len = n_size + 2;
 
 	char n[n_size+1];
 	memset(n,0,n_size+1);
@@ -1057,6 +1074,7 @@ get_size:
 		return -1;
 	}
 
+	parser->size_start_at = -1; //reset size index
 	return bytes;
 }
 

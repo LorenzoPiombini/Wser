@@ -35,7 +35,7 @@ enum chunk_state{
 struct Chunk_parser{
 	enum chunk_state state;
 	int parsed;
-	char r,n;
+	int size_start_at;
 	long decoded_body_offt; // implies also the size 
 	unsigned char *decoded_body;
 	long memory_size;
@@ -48,4 +48,5 @@ struct http_state_m {
 int perform_http_request(char *URL, char *req, char **body,int options);
 int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *parser);
 void clear_chunk_parser(struct Chunk_parser *parser);
+void init_chunk_parser(struct Chunk_parser *parser);
 #endif

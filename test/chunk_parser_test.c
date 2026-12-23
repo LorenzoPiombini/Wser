@@ -96,6 +96,7 @@ static int run_test(const struct test_case *test, int n)
 {
 	unsigned char buffer[256] = {0};
 	struct Chunk_parser parser = {0};
+	init_chunk_parser(&parser);
 	size_t consumed = 0;
 
 	for (size_t i = 0; i < test->part_count; ++i) {
