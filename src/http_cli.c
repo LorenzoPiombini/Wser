@@ -558,7 +558,7 @@ static int allocate_chunk(struct Chunk_parser *parser, long size)
 	}
 	
 	if (size < 1) return -1;
-	if (size + (parser->decoded_body_offt - 1) > parser->memory_size){
+	if (size + (parser->decoded_body_offt) > parser->memory_size){
 		long size_to_realloc = 0;
 		if (size > 0xFFFFU){
 			size_to_realloc = (long)size;
