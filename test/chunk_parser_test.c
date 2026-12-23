@@ -71,23 +71,7 @@ static int feed(unsigned char *buffer, size_t *consumed,
 		number, length, *consumed, state_name(parser->state),
 		parser->decoded_body_offt,parser->parsed);
 
-	if (result == -1)
-		return -1;
-
-	/* Match the bookkeeping currently used by perform_http_request(). */
-	switch (parser->state) {
-	case CHUNK_NEED_MORE:
-		break;
-	case CHUNK_SIZE:
-		break;
-	case CHUNK_CRLF:
-		break;
-	case CHUNK_TRAILER:
-	case CHUNK_DONE:
-		break;
-	default:
-		return -1;
-	}
+	if (result == -1) return -1;
 
 	return 0;
 }
