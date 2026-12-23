@@ -168,7 +168,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 							//size_t old_body_offt = parser.body_offt;
 							if (parse_chunked_body2(
 										pbuf + body_offt,
-										bread - body_offt,
+										consumed - body_offt,
 										&parser) == -1){
 								free(pbuf - 8);
 								return -1;
@@ -208,7 +208,7 @@ int perform_http_request(char *URL, char *req, char **body, int options)
 					//size_t old_body_offt = parser.body_offt;
 					if (parse_chunked_body2(
 								pbuf + res.headers.h_size + 4,
-								bread,
+								consumed - (res.headers.h_size + 4),
 								&parser) == -1){
 						free(pbuf -8);
 						return -1;
@@ -620,20 +620,19 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 	switch(parser->state){
 	default: return -1;
 	case CHUNK_NEED_MORE:
-		size_t end = size + parser->parsed;
-
-		while(parser->parsed + 1 <= end 
+		while(parser->parsed + 1 <= size
 				&& parser->this_chunk_size > 0){
+			if(allocate_chunk(parser,parser->this_chunk_size) == -1) return -1;
 			parser->decoded_body[parser->decoded_body_offt++] = pchunk[parser->parsed++];
 			parser->this_chunk_size--;
 		}
 
 		if (parser->this_chunk_size == 0 ){
 			parser->state = CHUNK_CRLF;
-			if (parser->parsed < end){
+			if (parser->parsed < size){
 				if (pchunk[parser->parsed] != '\r') return -1;
 				if (pchunk[parser->parsed] == '\r') parser->parsed++;	
-				if (parser->parsed == end){
+				if (parser->parsed == size){
 					parser->state = CHUNK_CRLF;
 					i = parser->parsed;
 					continue;
@@ -641,7 +640,7 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 				if (pchunk[parser->parsed] == '\n'){
 					parser->state = CHUNK_SIZE;
 					i = (parser->parsed++);
-					if (parser->parsed == end) return 0;
+					if (parser->parsed == size) return 0;
 					continue;
 				}
 				continue;
@@ -674,6 +673,7 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 			
 			while(parser->parsed + 1 <= size 
 					&& parser->this_chunk_size > 0 ) {
+				if(allocate_chunk(parser,parser->this_chunk_size) == -1) return -1;
 				parser->decoded_body[parser->decoded_body_offt++] = pchunk[parser->parsed++];
 				chunk_veryfier++;
 				parser->this_chunk_size--;
@@ -712,7 +712,6 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 		
 		break;
 	case CHUNK_CRLF:
-		size += parser->parsed;
 		if (size > 1 
 				&& pchunk[parser->parsed] == '\r'
 				&& pchunk[parser->parsed + 1] == '\n'){
@@ -1002,7 +1001,6 @@ static long get_chunk_size(unsigned char *chunk, size_t size, int *chunk_size_le
 		parser->size_start_at = (chunk + parser->parsed) - chunk;
 
 	p = chunk + parser->parsed;
-	size += parser->parsed;
 	while(parser->parsed < size
 			&& isxdigit(*p)){
 		p++;
