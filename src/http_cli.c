@@ -559,6 +559,7 @@ static int allocate_chunk(struct Chunk_parser *parser, long size)
 		parser->decoded_body = n;
 		parser->memory_size += size_to_realloc;
 	}
+	return 0;
 }
 
 // TODO:
@@ -661,6 +662,7 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 						|| pchunk[parser->parsed + 1] != '\n')) {
 				parser->decoded_body[parser->decoded_body_offt++] = pchunk[parser->parsed++];
 				chunk_veryfier++;
+				parser->this_chunk_size--;
 			}
 
 			if (parser->parsed < size 
@@ -669,18 +671,21 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 
 			chunk_veryfier = 0;
 			if (pchunk[parser->parsed] != '\r' 
-					&& parser->decoded_body_offt < s){
+					&& parser->this_chunk_size > 0){
 				parser->state = CHUNK_NEED_MORE;
 				return 0;
 			}
 			
 			if (pchunk[parser->parsed] != '\r' 
-					&& parser->decoded_body_offt == (size_t)s){
+					&& parser->this_chunk_size == 0){
 				parser->state = CHUNK_CRLF;
-				return 0;
+				parser->this_chunk_size = 0;
+				if (parser->parsed == size) return 0;
+				continue;
 			}
 
 			if (pchunk[parser->parsed] == '\r') parser->parsed++;
+
 			// here you are on \r
 			// if i + 1 <= size check for \n if no \n ERROR
 			if ((parser->parsed <= size - 1) && pchunk[parser->parsed] != '\n') return -1;
@@ -690,6 +695,7 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 					&& pchunk[parser->parsed] == '\n'){
 				
 				parser->state = CHUNK_SIZE;
+				parser->this_chunk_size = 0;
 				parser->parsed++;
 				i + 2;
 				if ((size_t)parser->parsed == size) return 0;
@@ -703,8 +709,8 @@ int parse_chunked_body2(unsigned char *chunk, size_t size, struct Chunk_parser *
 	case CHUNK_CRLF:
 		size += parser->parsed;
 		if (size > 1 
-				&& pchunk[parser->parsed + parser->decoded_body_offt] == '\r'
-				&& pchunk[parser->parsed + parser->decoded_body_offt + 1] == '\n'){
+				&& pchunk[parser->parsed] == '\r'
+				&& pchunk[parser->parsed] == '\n'){
 			parser->state = CHUNK_SIZE;
 			i = parser->parsed++;
 			if (i == size - 1) return 0;
