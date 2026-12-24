@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <assert.h>
 #include <poll.h>
+#include <net/ethernet.h>
 #include <ctype.h>
 #include "network.h"       
 #include "response.h"       
@@ -166,6 +167,11 @@ void free_SSL_ctxs(SSL_CTX ***ctxs, int active_domain)
 	}
 	free(*ctxs);
 	*ctxs = NULL;
+}
+
+int raw_socket()
+{
+	return socket(AF_PACKET,SOCK_RAW, htons(ETH_P_ALL));
 }
 
 int listen_port_80(uint16_t *port)
@@ -1551,4 +1557,32 @@ static int check_exit_ip(int fd)
 
 	printf("exit IP seen by the server: %s\n", body);
 	return 0;
+}
+
+int sniff_wire()
+{
+	unsigned char buffer[8000] = {0};
+	int sock = raw_socket();
+	if (sock == -1){
+		printf("cannot open raw socket\n");
+		return -1;
+	}
+	unsigned char src_mac[ETHER_ADDR_LEN] = {0};
+	unsigned char dest_mac[ETHER_ADDR_LEN] = {0};
+	printf("socket open\n");	
+	for(;;){
+		for(int i = 0; i < 3; i++){
+			int a = recv(sock,buffer,8000,0);
+			if (a == -1) return -1;
+			printf("got a %d packet.\n",a);
+			printf("dest MAC:\t%02x:%02x:%02x:%02x:%02x:%02x\n",
+					buffer[0],buffer[1],
+					buffer[2],buffer[3],
+					buffer[4],buffer[5]);
+			printf("src MAC:\t%02x:%02x:%02x:%02x:%02x:%02x\n",
+					buffer[6],buffer[7],
+					buffer[8],buffer[9],
+					buffer[10],buffer[11]);
+		}
+	}	
 }

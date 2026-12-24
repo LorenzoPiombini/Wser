@@ -37,7 +37,7 @@ else
 	LIBDIR = /usr/local/lib
 endif
 
-OBJlibnet = obj/network.o obj/request.o obj/response.o obj/monitor.o
+OBJlibnet = obj/network.o obj/request.o obj/response.o obj/monitor.o obj/http_cli.o
 LIBNAMEnet = net
 INCLUDEDIR = /usr/local/include
 SHAREDLIBnet = lib$(LIBNAMEnet).so
@@ -112,7 +112,7 @@ obj/ez-debug/%.o : src/%.c
 
 install: wser library
 	install -d $(INCLUDEDIR)
-	install -m 644 include/main.h include/load.h include/network.h  include/request.h include/response.h $(INCLUDEDIR)/
+	install -m 644 include/main.h include/load.h include/network.h include/http_cli.h include/request.h include/response.h $(INCLUDEDIR)/
 	install -m 755 $(SHAREDLIBnet) $(LIBDIR)
 	ldconfig
 	

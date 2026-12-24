@@ -222,4 +222,6 @@ int SSL_client_setup(SSL_CTX **ctx_client);
 int handle_client_IO(SSL *ssl, int ret);
 int wait_for_activity(SSL *ssl, int w_r);
 int connect_tcp(char *host, char *port, int opt);
+int raw_socket();
+int sniff_wire();
 #endif
