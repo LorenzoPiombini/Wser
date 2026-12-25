@@ -1,19 +1,33 @@
 #include <stdio.h>  
-#include <sys/epoll.h>
 #include <errno.h>
 #include <unistd.h>
 #include <string.h>
-#if defined(__linux__)
 #include "monitor.h"
+#if defined(__linux__)
+	#include <sys/epoll.h>
+#elif defined(__APPLE__)
+	#include <sys/types.h>
+	#include <sys/events.h>
+	#include <sys/socket.h>
+	#include <netinet/in.h>
+	#include <fcntl.h>
+	#include <sy.h>
 #endif
 
 static char prog[] = "wser"; 
 
 
-struct epoll_event ev;
-struct epoll_event events[MAX_EVENTS];
-int epollfd = -1;
-int nfds = -1;
+#if defined(__linux__)
+	struct epoll_event ev;
+	struct epoll_event events[MAX_EVENTS];
+	int epollfd = -1;
+	int nfds = -1;
+#elif difned(__APPLE__) 
+	int kqfd = -1;
+	#define MON_READ  0x1
+	#define MON_WRITE 0x2
+	static struct kevent events[MAX_EVENTS];
+#endif
 
 
 #define MAX_SK_LIST 256
@@ -25,34 +39,77 @@ static int free_socket_list(int sock);
 
 int start_monitor(int sock)
 {
-	int newfd = epoll_create1(EPOLL_CLOEXEC);
+	int newfd = -1;
+#if defined(__linux__)
+	newfd = epoll_create1(EPOLL_CLOEXEC);
+#elif defined(__APPLE__)
+	newfd = kqueue();
+#endif
+
 	if (newfd == -1){
 		fprintf(stderr,"(%s): failed to initialize monitor, %s:%d.\n",prog,__FILE__,__LINE__);
 		return -1;
 	}
-
+#if defined(__APPLE__)
+	if (fcntl(newfd, F_SETFD, FD_CLOEXEC) == -1) {
+		close(newfd);
+		fprintf(stderr,"(%s): cannot set FD_CLOEXEC, %s:%d.\n",prog,__FILE__,__LINE__);
+		return -1;
+	}
+	
+	if (kqfd >= 0) close(kqfd);
+	kqfd = newfd;
+#elif defined(__linux__)
     if(epollfd >= 0) close(epollfd);
     epollfd = newfd;
+#endif
+
     memset(sock_list, -1, sizeof(sock_list));
+#if defined(__linux__)
     if(add_socket_to_monitor(sock, EPOLLIN) == -1){
         int error = errno;
         stop_monitor();
         errno = error;
         return -1;
     }
-
+#elif 
+    if(add_socket_to_monitor(sock, EVFILT_READ) == -1){
+        int error = errno;
+        stop_monitor();
+        errno = error;
+        return -1;
+    }
+#endif 
 	return 0;
 }
 
 int monitor_events(int timer)
 {
+#if defined(__APPLE__)
+	struct timespec ts,, *timeout = NULL;
+	if (timer >= 0) {
+		ts.tv_sec = timer / 1000;
+		ts.tv_nsec = (timer % 1000) * 1000000L;
+		timeout = &ts;
+	}
+	
+	nfds = kevent(kqfd, NULL, 0, events, MAX_EVENTS, timeout);
+#elif defined(__linux__)
+
 	errno = 0;
 	nfds = epoll_wait(epollfd, events, MAX_EVENTS, timer);
+#endif
+
 	if(nfds == -1){
 		if(errno == EINTR) return MONITOR_INTERRUPTED;
+#if defined(__linux__)
 		fprintf(stderr,"(%s): epoll_wait() failed %s:%d.\n",prog,__FILE__,__LINE__);
+#elif defined(__APPLE__)
+		fprintf(stderr,"(%s): kevent() failed %s:%d.\n",prog,__FILE__,__LINE__);
+#endif
 		return -1;
 	}
+
 	if(nfds == 0){
 		fprintf(stderr,"(%s): timer expired! %s:%d.\n",prog,__FILE__,__LINE__);
 		return -1;
@@ -63,10 +120,20 @@ int monitor_events(int timer)
 int add_socket_to_monitor(int sock,int event)
 {
 	
-	if(sock < 0 || epollfd < 0){ errno = EBADF; return -1; }
+#if defined(__linux__)
+	if(sock < 0 || epollfd < 0) { 
+		errno = EBADF; 
+		return -1;
+	 }
+#elif defined(__APPLE__)
+	if(sock < 0 || kqfd < 0){ 
+		errno = EBADF;
+		return -1;
+	}
+#endif
     if(find_sock(sock) == 0) return modify_monitor_event(sock, event);
-	int index = -1;
 
+	int index = -1;
 	if(find_sock(sock) == -1){
 		index = look_for_free_index();
 
@@ -74,7 +141,7 @@ int add_socket_to_monitor(int sock,int event)
 
 		sock_list[index] = sock;
 	}
-		
+#if defined(__linux__)		
 	errno = 0;
 	ev.events = event;
 	ev.data.fd = sock;
@@ -91,8 +158,23 @@ int add_socket_to_monitor(int sock,int event)
         	fprintf(stderr,"(%s): cannot add socket to monitor",prog);
 		return -1;
 	}
+#elif defined(__APPLE__)
+	struct kevent ch[2];
+	int n = 0;
+	if (event & MON_READ)
+		EV_SET(&ch[n++],sock, EVFILT_READ, EV_ADD,0,0,NULL);
+	if (event & MON_WRITE)
+		EV_SET(&ch[n++],sock, EVFILT_WRITE, EV_ADD,0,0,NULL);
 
-
+	if (kevent(kqfd, ch, 1, NULL, 0, NULL) == -1) {
+		EV_SET(&ch[0], sock, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+		kevent(kqfd, ch, 1, NULL, 0, NULL);
+		
+		sock_list[index] = -1;
+		fprintf(stderr,"(%s): cannot add socket to monitor",prog);
+		return -1;
+	}
+#endif
 	return 0;
 }
 
