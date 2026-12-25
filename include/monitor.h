@@ -4,8 +4,9 @@
 #define MAX_EVENTS 10
 /* Separate interruptions from all possible positive event counts. */
 #define MONITOR_INTERRUPTED (-2)
-
+#if defined(__linux__)
 #include <sys/epoll.h>
+#endif
 
 extern struct epoll_event ev;
 extern struct epoll_event events[MAX_EVENTS];

@@ -3,7 +3,9 @@
 #include <errno.h>
 #include <unistd.h>
 #include <string.h>
+#if defined(__linux__)
 #include "monitor.h"
+#endif
 
 static char prog[] = "wser"; 
 
