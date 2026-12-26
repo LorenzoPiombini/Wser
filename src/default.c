@@ -16,7 +16,7 @@ char dir[PATH_MAX] = {0};
 static char prog[] = "wser";
 static int no_su_setting(char ***proxies);
 static int su_setting(char ***proxies);
-static int create_wser_config();
+static int create_wser_config(FILE **config_file);
 static int go_to_user_home_dir();
 static int load_wser_config(FILE **config_file, char ***proxies);
 

@@ -5,7 +5,13 @@
 PREFIX ?= /usr/local
 bindir ?= $(PREFIX)/bin
 
-DISTRO := $(shell . /etc/os-release && echo $$ID)
+UNAME := $(shell uname -s)
+
+ifeq ($(UNAME_S),Darwin)
+	DISTRO := macos
+else ifeq ($(UNAME_S),Linux)
+	DISTRO := $(shell . /etc/os-release && echo $$ID)
+endif
 
 SRC = $(wildcard src/*.c)
 
@@ -21,7 +27,12 @@ EZ_DEBUG_OBJ = $(patsubst src/%.c, obj/ez-debug/%.o, $(SRC))
 # Flags for compilation
 
 CFLAGS = -Iinclude -Wall -Wextra 
-RELEASE_CFLAGS = -O3 -fhardened
+ifeq ($(DISTRO),macos)
+	RELEASE_CFLAGS = -O3 
+else
+	RELEASE_CFLAGS = -O3 -fhardened
+endif
+
 DEBUG_FLAGS = -O0 -g3 -fsanitize=address,undefined
 SECURITY_FLAGS = -Wl,-z,noexecstack
 
