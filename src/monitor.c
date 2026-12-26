@@ -233,7 +233,7 @@ int modify_monitor_event(int sock, int event)
 		fprintf(stderr,"(%s): cannot modify socket event in the monitor",prog);
 		return -1;
 	}
-#elif defiend(__linux__)
+#elif defined(__linux__)
 	ev.events = event;
 	ev.data.fd = sock;
 	if (epoll_ctl(epollfd, EPOLL_CTL_MOD, sock, &ev) == -1) {
