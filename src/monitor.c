@@ -178,18 +178,41 @@ int add_socket_to_monitor(int sock,int event)
 	return 0;
 }
 
+#if defined(__APPLE__)
+static int set_filter(int sock, int16_t filter, int on)
+{
+	struct kevent ch;
+	EV_SET(&ch, sock, filter, on ? EV_ADD : EV_DELETE, 0, 0, NULL);
+	if (kevent(kqfd, &ch, 1, NULL, 0, NULL) == -1) {
+		if (!on && errno == ENOENT) return 0;
+		return -1;
+	}
+	return 0;
+}
+#endif
+
 int remove_socket_from_monitor(int sock)
 {
-
 	errno = 0;
+#if defined(__APPLE__)
+	if (set_filter(sock, EVFILT_READ, 0) == -1) {
+		fprintf(stderr,"(%s): cannot remove socket from monitor: %s\n",prog,strerror(errno));
+		return -1;
+	}
+	if (set_filter(sock, EVFILT_WRITE, 0) == -1) {
+		fprintf(stderr,"(%s): cannot remove socket from monitor: %s\n",prog,strerror(errno));
+		return -1;
+	}
+#elif defined(__linux__)	
 	if (epoll_ctl(epollfd, EPOLL_CTL_DEL, sock,NULL) == -1) {
                fprintf(stderr,"(%s): cannot remove socket from monitor: %s\n",prog,strerror(errno));
 	       if (free_socket_list(sock) == -1) {
 		       fprintf(stderr,"(%s):socket %d not found in list.\n",prog,sock);
 		       return -1;
 	       }
-               return -1;
+		   return -1;
 	}
+#endif
 
 	if (free_socket_list(sock) == -1) {
 		fprintf(stderr,"(%s):socket %d not found in list.\n",prog,sock);
@@ -201,14 +224,23 @@ int remove_socket_from_monitor(int sock)
 
 int modify_monitor_event(int sock, int event)
 {
+#if defined(__APPLE__)
+	if (find_sock(sock) == -1) {
+		return -1;
+	}
+	if (set_filter(sock, EVFILT_READ, event & MON_READ) == -1
+			|| set_filter(sock, EVFILT_WRITE, event & MON_WRITE) == -1) {
+		fprintf(stderr,"(%s): cannot modify socket event in the monitor",prog);
+		return -1;
+	}
+#elif defiend(__linux__)
 	ev.events = event;
 	ev.data.fd = sock;
 	if (epoll_ctl(epollfd, EPOLL_CTL_MOD, sock, &ev) == -1) {
-               fprintf(stderr,"(%s): cannot modify socket event in the monitor",prog);
-               return -1;
+		fprintf(stderr,"(%s): cannot modify socket event in the monitor",prog);
+		return -1;
 	}
-	
-
+#endif
 	return 0;
 }
 
