@@ -215,8 +215,20 @@ static int die_with_parent(pid_t parent)
 
 	sigset_t all, old;
 	sigfillset(&all);
-	int e = pthread_sigmask(
+	int e = pthread_sigmask(SIG_SETMASK, &all, &old);
+	if (e != 0) {
+		return -1;
+	}
 
+	pthread_t thread;
+	e = pthread_create(&thread, NULL, parent_watcher, (void*)(intptr_t)kq);
+	if ( e == 0) pthread_detach(thread);
+
+	int restore = pthread_sigmask(SIG_SETMASK, &old, NULL);
+	if (e == 0) e = restore;
+	if (e != 0) return -1;
+
+	return 0;
 }
 #endif
 
@@ -226,12 +238,20 @@ pid_t server_fork(void)
     pid_t child = fork();
     if(child == 0){
         server_parent = parent;
+
+#if defined(__linux__)
         /* Linux clears this setting at every fork: arm it in EVERY child.
          * SIGKILL also covers a blocked worker or a parent killed with -9. */
-        if(prctl(PR_SET_PDEATHSIG, (long)SIGKILL, 0L, 0L, 0L) == -1)
+        if (prctl(PR_SET_PDEATHSIG, (long)SIGKILL, 0L, 0L, 0L) == -1)
             _exit(125);
+#elif defiend(__APPLE__)
+		reload_fd = -1;
+		if (die_with_parent(parent) == -1) _exit(125);
+#endif
         /* Parent may have exited between fork and prctl. Never attach to init. */
+
         if(getppid() != parent) _exit(125);
+		
     }
     return child;
 }
