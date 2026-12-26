@@ -1,17 +1,48 @@
+#if defined(__linux__)
+	#include <sys/prctl.h>
+	#include <sys/signalfd.h>
+#elif defined(__APPLE__)
+	#include <time.h>
+	#include <pthread.h>
+	#include <fcntl.h>
+	#include <stdint.h>
+	#include <sys/types.h>
+	#include <sys/event.h>
+	#include <sys/time.h>
+#endif
+
 #include <signal.h>
 #include <unistd.h>
 #include <errno.h>
-#include <sys/prctl.h>
 #include <sys/wait.h>
-#include <sys/signalfd.h>
 #include "handlesig.h"
+
 
 pid_t db_proc = -1;
 pid_t ssl_proc = -1;
 pid_t http_proc = -1;
 static pid_t server_parent = -1;
 static int reload_fd = -1;
+
 static int configure_sighup(int reload_enabled);
+#if defined(__APPLE__)
+static void *parent_watcher(void *arg);
+static int new_kqueue(void);
+
+
+static int new_kqueue(void)
+{
+	int kq = kqueue();
+	if (kq == -1) return -1;
+
+	if (fcntl(kq,F_SETFD, FD_CLOEXEC) == -1) {
+		close(kq);
+		return -1;
+	}
+	return kq;
+}
+#endif
+
 
 static int configure_sighup(int reload_enabled)
 {
@@ -23,9 +54,33 @@ static int configure_sighup(int reload_enabled)
 		reload_fd = -1;
 	}
 
+#if defined(__APPLE__)	
+	acr.sa_handler = SIG_IGN;
+	sigemptyset(&ac.sa_mask);
+	if (sigaction(SIGHUP, &acr, NULL) == -1) return -1;
+#endif
+
 	sigemptyset(&mask);
 	sigaddset(&mask, SIGHUP);
 
+#if defined(__APPLE__)
+	if (sigprocmask(SIG_UNBLOCK, &mask, NULL) == -1) return -1;
+	if (!reload_enabled) return 0;
+	int kq = new_kqueue();
+	if (kq == -1) return -1;
+
+	struct kevent ch;
+	EV_SET(&ch, SIGHUP, EVFILT_SIGNAL, EV_ADD | EV_CLEAR, 0, 0, NULL);
+	if (kevent(kq, &ch, 1, NULL, 0, NULL) == -1) {
+		close(kq);
+		return -1;
+	} 
+
+	reload_fd = kq;
+	return 0;
+#endif
+
+#if defined(__linux__)
 	if (reload_enabled) {
 		act.sa_handler = SIG_DFL;
 		sigemptyset(&act.sa_mask);
@@ -45,6 +100,7 @@ static int configure_sighup(int reload_enabled)
 	if (sigaction(SIGHUP, &act, NULL) == -1) return -1;
 	
 	return sigprocmask(SIG_UNBLOCK, &mask, NULL);
+#endif
 }
 
 int certificate_reload_fd(void)
@@ -54,29 +110,40 @@ int certificate_reload_fd(void)
 
 int consume_certificate_reload(void)
 {
+#if defined(__APPLE__)
+	const struct timespec no_wait = {0,0};
+	struct kevent ev;
+#elif defined(__linux__)
 	struct signalfd_siginfo info;
 	int received = 0;
+#endif
 
 	for (;;) {
 
+#if defined(__APPLE__)
+		int n = kevent(reload_fd, NULL, 0, &ev, 1, &no_wait);
+		if (n == 1) {
+			if (ev.filter == EVFILT_SIGNAL && ev.ident == SIGHUP) received = 1;
+			continue;
+		}
+		if (n== 0) return received;
+		if (errno == EINTR) continue;
+#elif defined(__linux__)
 		ssize_t n = read(reload_fd, &info, sizeof(info));
-		
 		if (n == (ssize_t)sizeof(info)) {
 			if(info.ssi_signo == SIGHUP){
 				received = 1;
 			}
 			continue;
 		}
-		
 		if (n == -1 && errno == EINTR) continue;
-
-
 		if (n == -1 
 			&& (errno == EAGAIN || errno == EWOULDBLOCK)) return received;
-
+#endif
 		return -1;
 	}
 }
+
 static void terminate_process(int signo)
 {
     /* No stdio, allocator, OpenSSL, epoll bookkeeping, or stale PID lists here.
@@ -121,6 +188,37 @@ int handle_sig_main_process(void) { return install_handlers(1); }
 int handle_sig_http_process(void) { return install_handlers(0); }
 int handle_sig_ssl_process(void) { return install_handlers(1); }
 int handle_sig_db_process(void) { return install_handlers(0); }
+
+#if defiend(__APPLE__)
+static void *parent_watcher(void *arg)
+{
+	int kq = (int)(intptr_t)arg;
+	struct kevent ev;
+	int n;
+
+	do {
+		n = kevent(kq, NULL, 0, &ev, 1 ,NULL);
+	} while (n == 0 || (n == -1 && errno == EINTR));
+	
+	kill(getpid(), SIGKILL);
+	_exit(125);
+}
+
+static int die_with_parent(pid_t parent)
+{
+	nt kq = new_kqueue();
+	if (kq == -1) return -1;
+
+	struct kevent ch;
+	EV_SET(&ch, parent, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
+	if (kevent(kq, &ch, 1, NULL, 0, NULL) == -1) return -1;
+
+	sigset_t all, old;
+	sigfillset(&all);
+	int e = pthread_sigmask(
+
+}
+#endif
 
 pid_t server_fork(void)
 {
