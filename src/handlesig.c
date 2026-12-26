@@ -27,6 +27,7 @@ static int reload_fd = -1;
 static int configure_sighup(int reload_enabled);
 #if defined(__APPLE__)
 static void *parent_watcher(void *arg);
+static int die_with_parent(pid_t parent);
 static int new_kqueue(void);
 
 
@@ -55,9 +56,9 @@ static int configure_sighup(int reload_enabled)
 	}
 
 #if defined(__APPLE__)	
-	acr.sa_handler = SIG_IGN;
-	sigemptyset(&ac.sa_mask);
-	if (sigaction(SIGHUP, &acr, NULL) == -1) return -1;
+	act.sa_handler = SIG_IGN;
+	sigemptyset(&act.sa_mask);
+	if (sigaction(SIGHUP, &act, NULL) == -1) return -1;
 #endif
 
 	sigemptyset(&mask);
@@ -115,8 +116,8 @@ int consume_certificate_reload(void)
 	struct kevent ev;
 #elif defined(__linux__)
 	struct signalfd_siginfo info;
-	int received = 0;
 #endif
+	int received = 0;
 
 	for (;;) {
 
@@ -126,7 +127,7 @@ int consume_certificate_reload(void)
 			if (ev.filter == EVFILT_SIGNAL && ev.ident == SIGHUP) received = 1;
 			continue;
 		}
-		if (n== 0) return received;
+		if ( n == 0) return received;
 		if (errno == EINTR) continue;
 #elif defined(__linux__)
 		ssize_t n = read(reload_fd, &info, sizeof(info));
@@ -189,7 +190,7 @@ int handle_sig_http_process(void) { return install_handlers(0); }
 int handle_sig_ssl_process(void) { return install_handlers(1); }
 int handle_sig_db_process(void) { return install_handlers(0); }
 
-#if defiend(__APPLE__)
+#if defined(__APPLE__)
 static void *parent_watcher(void *arg)
 {
 	int kq = (int)(intptr_t)arg;
@@ -206,7 +207,7 @@ static void *parent_watcher(void *arg)
 
 static int die_with_parent(pid_t parent)
 {
-	nt kq = new_kqueue();
+	int kq = new_kqueue();
 	if (kq == -1) return -1;
 
 	struct kevent ch;
@@ -244,7 +245,7 @@ pid_t server_fork(void)
          * SIGKILL also covers a blocked worker or a parent killed with -9. */
         if (prctl(PR_SET_PDEATHSIG, (long)SIGKILL, 0L, 0L, 0L) == -1)
             _exit(125);
-#elif defiend(__APPLE__)
+#elif defined(__APPLE__)
 		reload_fd = -1;
 		if (die_with_parent(parent) == -1) _exit(125);
 #endif

@@ -7,9 +7,9 @@ bindir ?= $(PREFIX)/bin
 
 UNAME := $(shell uname -s)
 
-ifeq ($(UNAME_S),Darwin)
+ifeq ($(UNAME),Darwin)
 	DISTRO := macos
-else ifeq ($(UNAME_S),Linux)
+else ifeq ($(UNAME),Linux)
 	DISTRO := $(shell . /etc/os-release && echo $$ID)
 endif
 
@@ -29,7 +29,9 @@ EZ_DEBUG_OBJ = $(patsubst src/%.c, obj/ez-debug/%.o, $(SRC))
 CFLAGS = -Iinclude -Wall -Wextra 
 ifeq ($(DISTRO),macos)
 	RELEASE_CFLAGS = -O3 
-else
+else ifeq ($(DISTRO),fedora)
+	RELEASE_CFLAGS = -O3 -fhardened
+else 
 	RELEASE_CFLAGS = -O3 -fhardened
 endif
 
@@ -44,14 +46,17 @@ DB_LIBS := -lcrud -ldblua -llua5.4 -lworker
 ifeq ($(DISTRO),fedora)
 	CFLAGS += -DFEDORA
 	LIBDIR = /usr/lib64
-else
+else ifeq ($(DISTRO),ubuntu)
 	LIBDIR = /usr/local/lib
+else ifeq ($(DISTRO),macos)
+	OPEN_SSLPREFIX := $(shell brew --prefix openssl@3)
+	CFLAGS += -I$(OPEN_SSLPREFIX)/include
 endif
 
 OBJlibnet = obj/network.o obj/request.o obj/response.o obj/monitor.o obj/http_cli.o
 LIBNAMEnet = net
 INCLUDEDIR = /usr/local/include
-SHAREDLIBnet = lib$(LIBNAMEnet).so
+SAREDLIBnet = lib$(LIBNAMEnet).so
 
 
 library: $(SHAREDLIBnet)
