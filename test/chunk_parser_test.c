@@ -35,6 +35,8 @@ static const struct test_case tests[] = {
 		 "0", "\r", "\n", "\r", "\n"}, 14, 0},
 	{"more-chunk", {"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n"}, 1, 0},
 	{"multi-split-after-data",{"4\r\nWiki", "\r\n5\r\npedia\r\n0\r\n\r\n"},2, 0},
+	{"asan1",{"4\r\nWi","ki"},2,0},
+	{"asan2",{"f\r"},1,0},
 	{"malformed", {"4\r\nWikiXX0\r\n\r\n"}, 1, 1}
 };
 
