@@ -169,9 +169,46 @@ void free_SSL_ctxs(SSL_CTX ***ctxs, int active_domain)
 	*ctxs = NULL;
 }
 
+#if defined(__APPLE__)
+int raw_socket(const char *if_name)
+#elif defined(__linux__)
 int raw_socket()
+#endif
 {
+#if defined(__APPLE__)
+	char path[32];
+	int fd = -1;
+
+	for(int i = 0; i < 256; i++) {
+		snprintf(path,sizeof(path)-1,".dev/bp%d",i);
+		fd = open(path, O_RDWR, O_CLOEXEC);
+		if (ds >=0 || erno != EBUSY) break;
+	}
+	 if (fd == -1) return -1;
+
+	 struct ifreq ifr = {0};
+	 unsigned int on = 1;
+	 int e  = -1;
+
+	 if (strlen(if_name) >= sizeof(ifr.ifr_name)) {
+		e = ENAMETOOLONG;
+		goto fail;
+	 } 
+	 strcpy(ifr.ifr_name, if_name);
+
+	 if (ioctl(fd, BIOCSETIF, &ifr) == -1
+			 || ioctl(fd, BIOIMMEDIATE, &on)
+			 || ioctl(fd, BIOSCHDRCMPLT, &on)) {
+		 e = errno;
+		 goto fail;
+	 }
+	 return fd;
+fail:
+	 close(fd);
+	 return -1;
+#elif defined(__linux__)
 	return socket(AF_PACKET,SOCK_RAW, htons(ETH_P_ALL));
+#endif
 }
 
 int listen_port_80(uint16_t *port)
@@ -183,8 +220,21 @@ int listen_port_80(uint16_t *port)
 	addr.sin_port = htons(*port); 
 	addr.sin_addr.s_addr = INADDR_ANY;
 	errno = 0;
+#if defined(__APPLE__)
+	int sock_fd = socket(AF_INET,SOCK_STREAM,0);
+	if (sock_fd == -1) return -1;
+
+	int flags = fcntl(sock_fd, F_GETFL, 0);
+	if (flags = -1 
+			|| fcntl(sock_fd, F_SETFL, falgs | O_NONBLOCK) == -1) {
+		close(sock_fd);
+		return -1;
+	}
+
+#elif defined(__linux__)
 	int sock_fd = socket(AF_INET,SOCK_STREAM | SOCK_NONBLOCK,0);
 	if(sock_fd == -1) return -1;
+#endif
 		
     int opt = 1;
     if ( setsockopt(sock_fd,SOL_SOCKET,SO_REUSEADDR,&opt,sizeof(opt)) == -1){
@@ -205,7 +255,17 @@ sock_setup:
                 if(try == 0) break;
                 errno = 0;
                 addr.sin_port = htons(*port); 
+#if defined(__APPLE__)
+				sock_fd = socket(AF_INET,SOCK_STREAM,0);
+				int flags = fcntl(sock_fd, F_GETFL, 0);
+				if (flags = -1 
+						|| fcntl(sock_fd, F_SETFL, falgs | O_NONBLOCK) == -1) {
+					close(sock_fd);
+					return -1;
+				}
+#elif defined(__linux__)
                 sock_fd = socket(AF_INET,SOCK_STREAM | SOCK_NONBLOCK,0);
+#endif
                 try--;
             }
 
