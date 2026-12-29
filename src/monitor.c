@@ -24,8 +24,6 @@ static char prog[] = "wser";
 	int nfds = -1;
 #elif difned(__APPLE__) 
 	int kqfd = -1;
-	#define MON_READ  0x1
-	#define MON_WRITE 0x2
 	static struct kevent events[MAX_EVENTS];
 #endif
 

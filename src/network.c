@@ -389,8 +389,20 @@ int connect_to_socket(char *ip_add, int port)
 	addr.sin_addr.s_addr = inet_addr(ip_add);
 	errno = 0;
 
+#if defined(__linux__)
 	int sock_fd = socket(AF_INET,SOCK_STREAM | SOCK_NONBLOCK,0);
 	if(sock_fd == -1) return -1;
+#elif defined(__APPLE__)
+	int sock_fd = socket(AF_INET,SOCK_STREAM,0);
+	if(sock_fd == -1) return -1;
+
+	int flags = fcntl(sock_fd, F_GETFL, 0); 
+	if (flags == -1
+			|| fcntl(sock_fd, F_SETFL, falgs | O_NONBLOCK) == -1) {
+		close(sock_fd);
+		return -1;
+	}
+#endif
 
 	
 	int result = 0;
@@ -707,7 +719,11 @@ int write_cli_SSL(int cli_sock, struct Response *res, struct Connection_data *cd
             c->retry_read = NULL;
             c->retry_handshake = NULL;
             c->retry_write = SSL_write_ex;
+#if defined(__linux__)
             if(modify_monitor_event(cli_sock, err == SSL_ERROR_WANT_WRITE ? EPOLLOUT : EPOLLIN) == -1) return -1;
+#elif defined(__APPLE__)
+            if(modify_monitor_event(cli_sock, err == SSL_ERROR_WANT_WRITE ? MON_WRITE : MON_READ) == -1) return -1;
+#endif
             return SSL_WRITE_E;
         }
         c->retry_write = NULL;
@@ -832,7 +848,11 @@ int read_cli_sock_SSL(int cli_sock, struct Request *req, struct Connection_data 
             int err = SSL_get_error(c->ssl, r);
             if(err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) return -1;
             c->retry_handshake = SSL_accept;
+#if defined(__linux__)
             if(modify_monitor_event(cli_sock, err == SSL_ERROR_WANT_WRITE ? EPOLLOUT : EPOLLIN) == -1) return -1;
+#elif defined(__APPLE__)
+            if(modify_monitor_event(cli_sock, err == SSL_ERROR_WANT_WRITE ? MON_WRITE : MON_READ) == -1) return -1;
+#endif
             return HANDSHAKE;
         }
         c->retry_handshake = NULL;
@@ -855,7 +875,11 @@ int read_cli_sock_SSL(int cli_sock, struct Request *req, struct Connection_data 
         int err = SSL_get_error(c->ssl, r);
         if(err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) return -1;
         c->retry_read = SSL_read_ex;
-        if(modify_monitor_event(cli_sock, err == SSL_ERROR_WANT_WRITE ? EPOLLOUT : EPOLLIN) == -1) return -1;
+#if defined(__linux__)
+            if(modify_monitor_event(cli_sock, err == SSL_ERROR_WANT_WRITE ? EPOLLOUT : EPOLLIN) == -1) return -1;
+#elif defined(__APPLE__)
+            if(modify_monitor_event(cli_sock, err == SSL_ERROR_WANT_WRITE ? MON_WRITE : MON_READ) == -1) return -1;
+#endif
         return SSL_READ_E;
     }
 }
@@ -888,13 +912,24 @@ int wait_for_connections_SSL(int sock_fd,int *cli_sock)
 	socklen_t len = sizeof(cli_info);
 	errno = 0;
 
+#if defined(__linux__)
 	if((*cli_sock = accept4(sock_fd,&cli_info,&len,SOCK_NONBLOCK)) == -1){
 		if(errno == EAGAIN || errno == EWOULDBLOCK) {
 			return errno;
 		}
 		return -1;
 	}
+#elif defined(__APPLE__)
+	if ((*cli_sock = accept(sock_fd,&cli_sock,&len)) == -1) {
+		return -1;
+	}
 
+	int flags = fcntl(sock_fd, F_GETFL, 0); 
+	if (flags = -1 
+			|| fcntl(sock_fd, F_SETFL, falgs | O_NONBLOCK) == -1) {
+		return -1;
+	}
+#endif
 	return 0;
 }
 

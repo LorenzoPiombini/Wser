@@ -6,6 +6,10 @@
 #define MONITOR_INTERRUPTED (-2)
 #if defined(__linux__)
 #include <sys/epoll.h>
+	
+#elif defined(__APPLE__)
+	#define MON_READ  0x1
+	#define MON_WRITE 0x2
 #endif
 
 extern struct epoll_event ev;
