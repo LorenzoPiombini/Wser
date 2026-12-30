@@ -24,7 +24,7 @@ static char prog[] = "wser";
 	int nfds = -1;
 #elif difned(__APPLE__) 
 	int kqfd = -1;
-	static struct kevent events[MAX_EVENTS];
+	struct kevent events[MAX_EVENTS];
 #endif
 
 

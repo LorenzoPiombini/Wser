@@ -7,15 +7,17 @@
 #if defined(__linux__)
 #include <sys/epoll.h>
 	
-#elif defined(__APPLE__)
-	#define MON_READ  0x1
-	#define MON_WRITE 0x2
-#endif
-
 extern struct epoll_event ev;
 extern struct epoll_event events[MAX_EVENTS];
 extern int nfds;
 extern int epollfd;
+#elif defined(__APPLE__)
+	#define MON_READ  0x1
+	#define MON_WRITE 0x2
+extern int kqfd;
+extern struct kevent events[MAX_EVENTS];
+#endif
+
 
 int start_monitor(int sock);
 int monitor_events(int timer);

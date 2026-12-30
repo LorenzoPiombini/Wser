@@ -131,12 +131,20 @@ int HTTP_work_process(int data_sock,int secure)
 		int i;
 		for(i = 0; i < nfds; i++){
 			/* Receive ancillary data; real data is ignored */
+#if defined(__linux__)
 			if(events[i].data.fd == data_sock){
+#elif defined(__APPLE__)
+			if((int)events[i].ident == data_sock){
+#endif
 				//if((sock = accept(data_sock,NULL,NULL)) == -1)
 				//	continue;
 
 				errno = 0;
+#if defined(__linux__)
 				if(recvmsg(events[i].data.fd, &msgh, 0) == -1){
+#elif defined(__APPLE__)
+				if(recvmsg((int)events[i].ident, &msgh, 0) == -1){
+#endif
 					if(errno == EAGAIN || errno == EWOULDBLOCK)
 						continue;
 
@@ -215,17 +223,33 @@ loop:
 					}
 
 					for(j = 0; j < nfd; j++){
+#if defined(__linux__)
 						int r = http_step(events[j].data.fd,&req);
+#elif defined(__APPLE__)
+						int r = http_step((int)events[j].ident,&req);
+#endif
                         if(r == -1) goto teardown;
 						if(r == EAGAIN || r == EWOULDBLOCK) break;
 #ifdef OWN_DB
 						if(!secure){
+#if defined(__linux__)
 							process_request(&req,events[j].data.fd,r,secure, db_pair[1]);
+#elif defined(__APPLE__)
+							process_request(&req,(int)events[j].ident,r,secure, db_pair[1]);
+#endif
 						}else{
+#if defined(__linux__)
 							process_request(&req,events[j].data.fd,r,secure,-1);
+#elif defined(__APPLE__)
+							process_request(&req,(int)events[j].ident,r,secure,-1);
+#endif
 						}
 #else
+#if defined(__linux__)
 						process_request(&req,events[j].data.fd,r,secure);
+#elif
+						process_request(&req,(int)events[j].ident,r,secure);
+#endif
 						clear_request(&req);
 #endif
 						goto teardown;

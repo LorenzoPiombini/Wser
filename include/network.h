@@ -39,6 +39,9 @@ extern char unix_sock_http[20];
 
 extern SSL_CTX *ctx_client;
 extern SSL *ssl_client;
+#if defined(__APPLE__)
+	#define SOCK_NONBLOCK 1
+#endif
 
 #if OWN_DB
 	#define INT_PROC_SOCK_DB  2

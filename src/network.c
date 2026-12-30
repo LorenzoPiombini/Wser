@@ -375,8 +375,37 @@ int listen_UNIX_socket(int opt, int type)
 
 int unix_pair(int pair[2])
 {
+#if defined(__linux__)
     int flags = SOCK_NONBLOCK | SOCK_SEQPACKET | SOCK_CLOEXEC;
     if (socketpair(AF_UNIX,flags,0,pair) == -1) return -1;
+#elif defined(__APPLE__)
+	int send_buf = 64 * 1024;
+	int rcvbuf = 256 * 1024;
+	
+    if (socketpair(AF_UNIX,SOCK_DGRAM,0,pair) == -1) return -1;
+
+	
+	for (int i = 0; i < 2; i++) {
+		int flags = fcntl(pair[i], F_GETFL, 0);
+		if (flags == -1){
+			close(pair[0]);
+			close(pair[1]);
+			pair[0] = pair[1] = -1;
+			return -1;
+		}
+
+		flags |= (FD_CLOEXEC | O_NONBLOCK);
+		if (fcntl(pair.[i],flags,F_SETFL) == -1
+				|| setsockopt(piar[i], SOL_SOCKET, SOL_SNDBUF, &sndbuf, sizeof(sndbuf)) == -1
+				|| setsockopt(piar[i], SOL_SOCKET, SOL_RCVBUF, &rcvbuf, sizeof(rcvbuf)) == -1) {
+			close(pair[0]);
+			close(pair[1]);
+			pair[0] = pair[1] = -1;
+			return -1;
+		}
+		
+	}
+#endif
     return 0;
 }
 
@@ -939,13 +968,25 @@ int wait_for_connections(int sock_fd,int *cli_sock, struct Request *req,int mode
 	socklen_t len = sizeof(cli_info);
 	errno = 0;
 
+#if defined(__linux__)
 	if((*cli_sock = accept4(sock_fd,&cli_info,&len,SOCK_NONBLOCK)) == -1){
 		if(errno == EAGAIN || errno == EWOULDBLOCK) {
 			return errno;
 		}
 		return -1;
 	}
+#elif defined(__APPLE__)
+	*cli_sock = accept(sock_fd,&cli_info,&len);
+	if (*cli_sock == -1) return -1;
 
+	int flags = fcntl(sock_fd, F_GETFL, 0); 
+	if (flags = -1 
+			|| fcntl(sock_fd, F_SETFL, falgs | O_NONBLOCK) == -1) {
+
+		close(sock_fd);
+		return -1;
+	}
+#endif
 	if( mode != MULTI_PROC){
 		int e = 0;
 		if(( e = read_cli_sock(*cli_sock,req)) == -1){
