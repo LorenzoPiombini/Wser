@@ -127,18 +127,15 @@ int HTTP_work_process(int data_sock,int secure)
 
 		if((nfds = monitor_events(-1)) == -1) goto teardown;
 		if(nfds == MONITOR_INTERRUPTED) continue;
-
 		int i;
-		for(i = 0; i < nfds; i++){
-			/* Receive ancillary data; real data is ignored */
+		for(i = 0; i < nfds; i++) {
 #if defined(__linux__)
-			if(events[i].data.fd == data_sock){
+			if(events[i].data.fd == data_sock)
 #elif defined(__APPLE__)
-			if((int)events[i].ident == data_sock){
+			if((int)events[i].ident == data_sock)
 #endif
-				//if((sock = accept(data_sock,NULL,NULL)) == -1)
-				//	continue;
-
+			{
+			/* Receive ancillary data; real data is ignored */
 				errno = 0;
 #if defined(__linux__)
 				if(recvmsg(events[i].data.fd, &msgh, 0) == -1){
@@ -151,14 +148,6 @@ int HTTP_work_process(int data_sock,int secure)
 					continue;
 				}
 			}
-            //else{
-			//	if(recvmsg(sock, &msgh, 0) == -1){
-			//		if(errno == EAGAIN || errno == EWOULDBLOCK)
-			//			continue;
-            //
-             //       continue;
-			//	}
-			//}
 
 			cmsgp = CMSG_FIRSTHDR(&msgh);
 			if (cmsgp == NULL
@@ -247,7 +236,7 @@ loop:
 #else
 #if defined(__linux__)
 						process_request(&req,events[j].data.fd,r,secure);
-#elif
+#elif defined(__APPLE__)
 						process_request(&req,(int)events[j].ident,r,secure);
 #endif
 						clear_request(&req);

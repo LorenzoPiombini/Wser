@@ -98,7 +98,12 @@ int SSL_work_process(int data_sock, uint64_t domains,char *certificate_path)
 	int reload_event_fd = certificate_reload_fd();
 
 	if (reload_event_fd < 0 ||
-			add_socket_to_monitor(reload_event_fd, EPOLLIN) == -1) {
+#if defined(__linux__)
+			add_socket_to_monitor(reload_event_fd, EPOLLIN) == -1
+#elif defined(__APPLE__)
+			add_socket_to_monitor(reload_event_fd, MON_READ) == -1
+#endif
+	   ){
 		fprintf(stderr,
 				"(%s): cannot monitor certificate reload requests\n",
 				prog);
@@ -162,14 +167,31 @@ int SSL_work_process(int data_sock, uint64_t domains,char *certificate_path)
 		int i;
 		for(i = 0; i < nfds; i++){
 			/* Receive ancillary data; real data is ignored */
-			if(events[i].data.fd == data_sock){
+#if defined(__linux__)
+			if(events[i].data.fd == data_sock)
+#elif defined(__APPLE__)
+			if((int)events[i].ident == data_sock)
+#endif
+			{
 				errno = 0;
-				if(recvmsg(events[i].data.fd, &msgh, 0) == -1){
+
+#if defined(__linux__)
+				if(recvmsg(events[i].data.fd, &msgh, 0) == -1)
+#elif defined(__APPLE__)
+				if(recvmsg(events[i].ident, &msgh, 0) == -1)
+#endif
+				{
 					if(errno == EAGAIN || errno == EWOULDBLOCK)
 						continue;
                     continue;
 				}
-			}else if (events[i].data.fd == reload_event_fd){
+			}
+#if defined(__linux__)
+			else if (events[i].data.fd == reload_event_fd)
+#elif defined(__APPLE__)
+			else if ((int)events[i].ident == reload_event_fd)
+#endif
+			{
 
 				int requested = consume_certificate_reload();
 				if(requested == -1){
@@ -258,8 +280,11 @@ loop:
 	
 				
 					for(j = 0; j < nfds; j++){
+#if defined(__linux__)
 						int r = handle_ssl_steps(cds,events[j].data.fd,&req,&ssl_cli,&ctxs[0]);
-
+#elif defined(__APPLE__)
+						int r = handle_ssl_steps(cds,events[j].ident,&req,&ssl_cli,&ctxs[0]);
+#endif
 						if(r == -1){
 							/*shutdown*/
 							goto teardown;
@@ -275,9 +300,17 @@ loop:
 						{
 							/*process request*/
 #ifdef OWN_DB
+#if defined(__linux__)
 							if(process_request(&req,events[j].data.fd,db_pair[1]) == 1)
-#else 
+#elif defined(__APPLE__)
+							if(process_request(&req,events[j].ident,db_pair[1]) == 1)
+#endif
+
+#if defined(__linux__)
 							if(process_request(&req,events[j].data.fd) == 1)
+#elif defined(__APPLE__)
+							if(process_request(&req,events[j].ident) == 1)
+#endif
 #endif
 							{
 								clear_request(&req);
@@ -295,7 +328,12 @@ loop:
 							}
 
 							int w = 0;
-							if((w = write_cli_SSL(events[j].data.fd,&res,cds)) == -1) {
+#if defined(__linux__)
+							if((w = write_cli_SSL(events[j].data.fd,&res,cds)) == -1) 
+#elif defined(__APPLE__)
+							if((w = write_cli_SSL(events[j].ident,&res,cds)) == -1) 
+#endif
+							{
 								clear_response(&res);
 								goto teardown;
 							}
@@ -317,7 +355,11 @@ loop:
 						remove_socket_from_monitor(cli_sock);
 						stop_monitor();
 						clear_request(&req);
+#if defined(__linux__)	
 						clean_connecion_data(cds,events[j].data.fd);
+#elif defined(__APPLE__)
+						clean_connecion_data(cds,events[j].ident);
+#endif
 						free_SSL_ctxs(&ctxs,active_domains);
 #if OWN_DB
 						close(db_pair[1]);
@@ -334,8 +376,11 @@ teardown_a:
 			exit(0);
 teardown:
 			remove_socket_from_monitor(cli_sock);
+#if defined(__linux__)	
 			clean_connecion_data(cds,events[j].data.fd);
-			free_SSL_ctxs(&ctxs,active_domains);
+#elif defined(__APPLE__)
+			clean_connecion_data(cds,events[j].ident);
+#endif
 			stop_monitor();
 #if OWN_DB
 			close(db_pair[1]);
@@ -408,7 +453,11 @@ static int handle_ssl_steps(struct Connection_data *cd, int cli_sock,
         if(r < 0){
             int err = SSL_get_error(cd[i].ssl, r);
             if(err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) return -1;
+#if defined(__linux__)
             if(modify_monitor_event(cli_sock, err == SSL_ERROR_WANT_WRITE ? EPOLLOUT : EPOLLIN) == -1) return -1;
+#elif defined(__APPLE__)
+            if(modify_monitor_event(cli_sock, err == SSL_ERROR_WANT_WRITE ? MON_WRITE : MON_READ) == -1) return -1;
+#endif
         }
         return SSL_CLOSE;
     }

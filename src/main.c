@@ -293,7 +293,12 @@ int main(int argc, char **argv)
 	if(secure){
 		reload_event_fd = certificate_reload_fd();
 		if ( reload_event_fd < 0 ||
-				add_socket_to_monitor(reload_event_fd, EPOLLIN) == -1){
+#if defined(__linux__)
+				add_socket_to_monitor(reload_event_fd, EPOLLIN) == -1
+#elif defined(__APPLE__)
+				add_socket_to_monitor(reload_event_fd, MON_READ) == -1
+#endif
+		   ){
 					fprintf(stderr, "(%s): cannot monitor SIGHUP\n",prog);
 					free_proxy_data(proxies);
 					return -1;
@@ -301,7 +306,12 @@ int main(int argc, char **argv)
 	}
 
 	if(con80 != -1){
-		if(add_socket_to_monitor(con80, EPOLLIN) == -1) {
+#if defined(__linux__)
+		if(add_socket_to_monitor(con80, EPOLLIN) == -1) 
+#elif defined(__APPLE__)
+		if(add_socket_to_monitor(con80, MON_READ) == -1) 
+#endif
+		{
 			free_proxy_data(proxies);
 			return -1;
 		}
@@ -314,6 +324,7 @@ int main(int argc, char **argv)
 	for(;;){
 		if((nfds = monitor_events(-1)) == -1) break;	
 		if(nfds == MONITOR_INTERRUPTED) continue;
+
 		for(int i = 0; i < nfds; i++){
 
 			struct Request req;
@@ -321,7 +332,12 @@ int main(int argc, char **argv)
 			req.method = -1;
 			int r = 0;
 			if(secure){
-				if(events[i].data.fd == con){
+#if defined(__linux__)
+				if(events[i].data.fd == con)
+#elif defined(__APPLE__)
+				if((int)events[i].ident == con)
+#endif
+				{
 					if((r = wait_for_connections_SSL(con,&cli_sock)) == -1) break;
 
 					if(r == EAGAIN || r == EWOULDBLOCK) continue;
@@ -339,7 +355,13 @@ int main(int argc, char **argv)
 					msgh.msg_controllen = sizeof(u.buf); // Reset this every time!
 					stop_listening(cli_sock);
 					continue;
-				}else if(events[i].data.fd == con80){ /*handle renew certificate*/
+				}
+#if defined(__linux__)
+				else if(events[i].data.fd == con80) /*handle renew certificate*/
+#elif defined(__APPLE__)
+				else if(events[i].ident == con80)/*handle renew certificate*/
+#endif
+				{
 					if((r = wait_for_connections(con80,&cli_sock,&req,MULTI_PROC)) == -1) break;
 					if(r == EAGAIN || r == EWOULDBLOCK) continue;
 			
@@ -356,7 +378,12 @@ int main(int argc, char **argv)
 					msgh.msg_controllen = sizeof(u.buf); // Reset this every time!
 					stop_listening(cli_sock);
 					continue;
-				}else if( events[i].data.fd == reload_event_fd){
+#if defined(__linux__)
+				}else if( events[i].data.fd == reload_event_fd)
+#elif defined(__APPLE__)
+				}else if( events[i].ident == reload_event_fd)
+#endif
+				{
 					int requested = consume_certificate_reload();
 					if (requested == -1){
 						fprintf(stderr, "(%s): cannot consume SIGHUP\n",prog);

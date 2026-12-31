@@ -7,11 +7,10 @@
 	#include <sys/epoll.h>
 #elif defined(__APPLE__)
 	#include <sys/types.h>
-	#include <sys/events.h>
+	#include <sys/event.h>
 	#include <sys/socket.h>
 	#include <netinet/in.h>
 	#include <fcntl.h>
-	#include <sy.h>
 #endif
 
 static char prog[] = "wser"; 
@@ -21,11 +20,12 @@ static char prog[] = "wser";
 	struct epoll_event ev;
 	struct epoll_event events[MAX_EVENTS];
 	int epollfd = -1;
-	int nfds = -1;
-#elif difned(__APPLE__) 
+#elif defined(__APPLE__) 
 	int kqfd = -1;
 	struct kevent events[MAX_EVENTS];
 #endif
+
+int nfds = -1;
 
 
 #define MAX_SK_LIST 256
@@ -70,7 +70,7 @@ int start_monitor(int sock)
         errno = error;
         return -1;
     }
-#elif 
+#elif defined(__APPLE__) 
     if(add_socket_to_monitor(sock, EVFILT_READ) == -1){
         int error = errno;
         stop_monitor();
@@ -84,7 +84,7 @@ int start_monitor(int sock)
 int monitor_events(int timer)
 {
 #if defined(__APPLE__)
-	struct timespec ts,, *timeout = NULL;
+	struct timespec ts, *timeout = NULL;
 	if (timer >= 0) {
 		ts.tv_sec = timer / 1000;
 		ts.tv_nsec = (timer % 1000) * 1000000L;
@@ -244,8 +244,13 @@ int modify_monitor_event(int sock, int event)
 
 void stop_monitor()
 {
+#if defined(__linux__)
     if(epollfd >= 0) close(epollfd);
     epollfd = -1;
+#elif defined(__APPLE__)
+    if(kqfd >= 0) close(kqfd);
+    kqfd = -1;
+#endif
     memset(sock_list, -1, sizeof(sock_list));
 }
 

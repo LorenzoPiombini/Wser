@@ -8,6 +8,14 @@
 #include <poll.h>
 #include <net/ethernet.h>
 #include <ctype.h>
+#if defined(__APPLE__)
+	#include <sys/random.h>
+	#include <sys/types.h>
+	#include <sys/ioctl.h>
+	#include <net/if.h>
+	#include <net/bpf.h>
+#endif
+
 #include "network.h"       
 #include "response.h"       
 #include "request.h"       
@@ -182,7 +190,7 @@ int raw_socket()
 	for(int i = 0; i < 256; i++) {
 		snprintf(path,sizeof(path)-1,".dev/bp%d",i);
 		fd = open(path, O_RDWR, O_CLOEXEC);
-		if (ds >=0 || erno != EBUSY) break;
+		if (fd >=0 || errno != EBUSY) break;
 	}
 	 if (fd == -1) return -1;
 
@@ -197,8 +205,8 @@ int raw_socket()
 	 strcpy(ifr.ifr_name, if_name);
 
 	 if (ioctl(fd, BIOCSETIF, &ifr) == -1
-			 || ioctl(fd, BIOIMMEDIATE, &on)
-			 || ioctl(fd, BIOSCHDRCMPLT, &on)) {
+			 || ioctl(fd, BIOCIMMEDIATE, &on)
+			 || ioctl(fd, BIOCSHDRCMPLT, &on)) {
 		 e = errno;
 		 goto fail;
 	 }
@@ -225,8 +233,8 @@ int listen_port_80(uint16_t *port)
 	if (sock_fd == -1) return -1;
 
 	int flags = fcntl(sock_fd, F_GETFL, 0);
-	if (flags = -1 
-			|| fcntl(sock_fd, F_SETFL, falgs | O_NONBLOCK) == -1) {
+	if (flags == -1 
+			|| fcntl(sock_fd, F_SETFL, flags | O_NONBLOCK) == -1) {
 		close(sock_fd);
 		return -1;
 	}
@@ -258,8 +266,8 @@ sock_setup:
 #if defined(__APPLE__)
 				sock_fd = socket(AF_INET,SOCK_STREAM,0);
 				int flags = fcntl(sock_fd, F_GETFL, 0);
-				if (flags = -1 
-						|| fcntl(sock_fd, F_SETFL, falgs | O_NONBLOCK) == -1) {
+				if (flags == -1 
+						|| fcntl(sock_fd, F_SETFL, flags | O_NONBLOCK) == -1) {
 					close(sock_fd);
 					return -1;
 				}
@@ -281,13 +289,16 @@ sock_setup:
 	return sock_fd;
 }
 
+#if 0
 static int unix_address(struct sockaddr_un *addr, int type)
 {
     if(type > 2 || type < 0) return -1;
     if(sock_arr[type][0] == '\0'){
         /*create the socket*/
         uint16_t r;
+#if defined(__linux__)
         if(getrandom(&r,sizeof(uint16_t),0) == -1) return -1;
+#endif
     
         switch(type){
         default: return -1;
@@ -315,6 +326,8 @@ static int unix_address(struct sockaddr_un *addr, int type)
     return 0;
 }
 
+#endif
+
 static int close_failed_socket(int fd)
 {
     int error = errno;
@@ -323,6 +336,7 @@ static int close_failed_socket(int fd)
     return -1;
 }
 
+#if 0
 int connect_UNIX_socket(int opt,int type)
 {
     
@@ -342,7 +356,8 @@ int connect_UNIX_socket(int opt,int type)
     }
     return fd;
 }
-
+#endif
+#if 0
 int listen_UNIX_socket(int opt, int type)
 {
     struct sockaddr_un addr = {0};
@@ -372,6 +387,7 @@ int listen_UNIX_socket(int opt, int type)
     }
     return fd;
 }
+#endif
 
 int unix_pair(int pair[2])
 {
@@ -379,7 +395,7 @@ int unix_pair(int pair[2])
     int flags = SOCK_NONBLOCK | SOCK_SEQPACKET | SOCK_CLOEXEC;
     if (socketpair(AF_UNIX,flags,0,pair) == -1) return -1;
 #elif defined(__APPLE__)
-	int send_buf = 64 * 1024;
+	int sndbuf = 64 * 1024;
 	int rcvbuf = 256 * 1024;
 	
     if (socketpair(AF_UNIX,SOCK_DGRAM,0,pair) == -1) return -1;
@@ -395,9 +411,9 @@ int unix_pair(int pair[2])
 		}
 
 		flags |= (FD_CLOEXEC | O_NONBLOCK);
-		if (fcntl(pair.[i],flags,F_SETFL) == -1
-				|| setsockopt(piar[i], SOL_SOCKET, SOL_SNDBUF, &sndbuf, sizeof(sndbuf)) == -1
-				|| setsockopt(piar[i], SOL_SOCKET, SOL_RCVBUF, &rcvbuf, sizeof(rcvbuf)) == -1) {
+		if (fcntl(pair[i],F_SETFL,flags) == -1
+				|| setsockopt(pair[i], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) == -1
+				|| setsockopt(pair[i], SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) == -1) {
 			close(pair[0]);
 			close(pair[1]);
 			pair[0] = pair[1] = -1;
@@ -427,7 +443,7 @@ int connect_to_socket(char *ip_add, int port)
 
 	int flags = fcntl(sock_fd, F_GETFL, 0); 
 	if (flags == -1
-			|| fcntl(sock_fd, F_SETFL, falgs | O_NONBLOCK) == -1) {
+			|| fcntl(sock_fd, F_SETFL, flags | O_NONBLOCK) == -1) {
 		close(sock_fd);
 		return -1;
 	}
@@ -523,7 +539,11 @@ int DNS_query(char *domain, uint16_t type)
 	/*PREPARE THE DNS query*/
 
 	struct DNS_header header = {0};
+#if defined(__linux__)
 	if(getrandom(&header.id,sizeof(uint16_t),0) == -1)
+#elif defined(__APPLE__)
+	if(getentropy(&header.id,sizeof(uint16_t)) == -1)
+#endif
 		return -1;
 
 	header.id = htons(header.id);
@@ -949,13 +969,13 @@ int wait_for_connections_SSL(int sock_fd,int *cli_sock)
 		return -1;
 	}
 #elif defined(__APPLE__)
-	if ((*cli_sock = accept(sock_fd,&cli_sock,&len)) == -1) {
+	if ((*cli_sock = accept(sock_fd,&cli_info,&len)) == -1) {
 		return -1;
 	}
 
 	int flags = fcntl(sock_fd, F_GETFL, 0); 
-	if (flags = -1 
-			|| fcntl(sock_fd, F_SETFL, falgs | O_NONBLOCK) == -1) {
+	if (flags == -1 
+			|| fcntl(sock_fd, F_SETFL, flags | O_NONBLOCK) == -1) {
 		return -1;
 	}
 #endif
@@ -980,8 +1000,8 @@ int wait_for_connections(int sock_fd,int *cli_sock, struct Request *req,int mode
 	if (*cli_sock == -1) return -1;
 
 	int flags = fcntl(sock_fd, F_GETFL, 0); 
-	if (flags = -1 
-			|| fcntl(sock_fd, F_SETFL, falgs | O_NONBLOCK) == -1) {
+	if (flags == -1 
+			|| fcntl(sock_fd, F_SETFL, flags | O_NONBLOCK) == -1) {
 
 		close(sock_fd);
 		return -1;
@@ -1698,7 +1718,11 @@ static int check_exit_ip(int fd)
 int sniff_wire()
 {
 	unsigned char buffer[8000] = {0};
+#if defined(__linux__)
 	int sock = raw_socket();
+#elif defined(__APPLE__)
+	int sock = raw_socket("en0");
+#endif
 	if (sock == -1){
 		printf("cannot open raw socket\n");
 		return -1;
