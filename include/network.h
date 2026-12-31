@@ -225,6 +225,10 @@ int SSL_client_setup(SSL_CTX **ctx_client);
 int handle_client_IO(SSL *ssl, int ret);
 int wait_for_activity(SSL *ssl, int w_r);
 int connect_tcp(char *host, char *port, int opt);
+#if defined(__APPLE__)
+int raw_socket(const char *if_name);
+#elif defined(__linux__)
 int raw_socket();
+#endif
 int sniff_wire();
 #endif

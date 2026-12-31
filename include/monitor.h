@@ -9,14 +9,17 @@
 	
 extern struct epoll_event ev;
 extern struct epoll_event events[MAX_EVENTS];
-extern int nfds;
 extern int epollfd;
 #elif defined(__APPLE__)
+	#include <sys/types.h>
+	#include <sys/event.h>
+    #include <sys/time.h>
 	#define MON_READ  0x1
 	#define MON_WRITE 0x2
 extern int kqfd;
 extern struct kevent events[MAX_EVENTS];
 #endif
+extern int nfds;
 
 
 int start_monitor(int sock);
