@@ -23,6 +23,9 @@ static char prog[] = "wser";
 #elif defined(__APPLE__) 
 	int kqfd = -1;
 	struct kevent events[MAX_EVENTS];
+	static pid_t k_owner = -1;
+	static void close_old_kqueue(void);
+	static int set_filter(int sock, int16_t filter, int on);
 #endif
 
 int nfds = -1;
@@ -55,8 +58,9 @@ int start_monitor(int sock)
 		return -1;
 	}
 	
-	if (kqfd >= 0) close(kqfd);
+	close_old_kqueue();
 	kqfd = newfd;
+	k_owner = getpid();
 #elif defined(__linux__)
     if(epollfd >= 0) close(epollfd);
     epollfd = newfd;
@@ -71,10 +75,12 @@ int start_monitor(int sock)
         return -1;
     }
 #elif defined(__APPLE__) 
+	printf("kqfd is %d\n",kqfd);
     if(add_socket_to_monitor(sock, EVFILT_READ) == -1){
         int error = errno;
         stop_monitor();
         errno = error;
+		printf("error is %s\n",strerror(errno));
         return -1;
     }
 #endif 
@@ -126,6 +132,7 @@ int add_socket_to_monitor(int sock,int event)
 #elif defined(__APPLE__)
 	if(sock < 0 || kqfd < 0){ 
 		errno = EBADF;
+		printf("i am at line %d",__LINE__);
 		return -1;
 	}
 #endif
@@ -139,8 +146,8 @@ int add_socket_to_monitor(int sock,int event)
 
 		sock_list[index] = sock;
 	}
-#if defined(__linux__)		
 	errno = 0;
+#if defined(__linux__)		
 	ev.events = event;
 	ev.data.fd = sock;
 	if (epoll_ctl(epollfd, EPOLL_CTL_ADD, sock, &ev) == -1) {
@@ -157,19 +164,16 @@ int add_socket_to_monitor(int sock,int event)
 		return -1;
 	}
 #elif defined(__APPLE__)
-	struct kevent ch[2];
-	int n = 0;
-	if (event & MON_READ)
-		EV_SET(&ch[n++],sock, EVFILT_READ, EV_ADD,0,0,NULL);
-	if (event & MON_WRITE)
-		EV_SET(&ch[n++],sock, EVFILT_WRITE, EV_ADD,0,0,NULL);
+	struct kevent ch;
+	//this set the structure kevent
+	EV_SET(&ch,sock, event, EV_ADD,0,0,NULL);
 
-	if (kevent(kqfd, ch, 1, NULL, 0, NULL) == -1) {
-		EV_SET(&ch[0], sock, EVFILT_READ, EV_DELETE, 0, 0, NULL);
-		kevent(kqfd, ch, 1, NULL, 0, NULL);
+	if (kevent(kqfd, &ch, 1, NULL, 0, NULL) == -1) {
+		EV_SET(&ch, sock, event, EV_DELETE, 0, 0, NULL);
+		kevent(kqfd, &ch, 1, NULL, 0, NULL);
 		
 		sock_list[index] = -1;
-		fprintf(stderr,"(%s): cannot add socket to monitor",prog);
+		fprintf(stderr,"(%s): cannot add socket to monitor, error is %d (%s)\n",prog,errno,strerror(errno));
 		return -1;
 	}
 #endif
@@ -177,6 +181,13 @@ int add_socket_to_monitor(int sock,int event)
 }
 
 #if defined(__APPLE__)
+static void close_old_kqueue(void)
+{
+	if (kqfd >= 0 && k_owner == getpid()) close(kqfd);
+	kqfd = -1;
+	k_owner = -1;
+}
+
 static int set_filter(int sock, int16_t filter, int on)
 {
 	struct kevent ch;

@@ -273,7 +273,6 @@ int main(int argc, char **argv)
 		if(handle_sig_http_process() == -1)
 			exit(1);
 
-
 		HTTP_work_process(http_pair[0],secure);
 		if(ssl_handle_child > 0) signal_server_process(ssl_handle_child,SIGINT);
 		signal_server_parent(SIGINT);
@@ -309,7 +308,7 @@ int main(int argc, char **argv)
 #if defined(__linux__)
 		if(add_socket_to_monitor(con80, EPOLLIN) == -1) 
 #elif defined(__APPLE__)
-		if(add_socket_to_monitor(con80, MON_READ) == -1) 
+		if(add_socket_to_monitor(con80, EVFILT_READ) == -1) 
 #endif
 		{
 			free_proxy_data(proxies);
@@ -359,7 +358,7 @@ int main(int argc, char **argv)
 #if defined(__linux__)
 				else if(events[i].data.fd == con80) /*handle renew certificate*/
 #elif defined(__APPLE__)
-				else if(events[i].ident == con80)/*handle renew certificate*/
+				else if((int)events[i].ident == con80)/*handle renew certificate*/
 #endif
 				{
 					if((r = wait_for_connections(con80,&cli_sock,&req,MULTI_PROC)) == -1) break;
@@ -378,10 +377,11 @@ int main(int argc, char **argv)
 					msgh.msg_controllen = sizeof(u.buf); // Reset this every time!
 					stop_listening(cli_sock);
 					continue;
+				}
 #if defined(__linux__)
-				}else if( events[i].data.fd == reload_event_fd)
+				else if( events[i].data.fd == reload_event_fd)
 #elif defined(__APPLE__)
-				}else if( events[i].ident == reload_event_fd)
+				else if((int)events[i].ident == reload_event_fd)
 #endif
 				{
 					int requested = consume_certificate_reload();
@@ -411,6 +411,7 @@ int main(int argc, char **argv)
 				memcpy(CMSG_DATA(cmsgp), &fd_holder, sizeof(int));
 				continue;
 			}
+			msgh.msg_controllen = sizeof(u.buf); // Reset this every time!
 			stop_listening(cli_sock);
 			continue;
 		}
@@ -427,7 +428,7 @@ int main(int argc, char **argv)
 client:
 
 	int option = 0;
-	int i, flag = 0;
+	int flag = 0;
 	while((option = getopt(argc,argv,"hg:")) != -1){
 		switch(option){
 			case 'h': 
