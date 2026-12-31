@@ -10,7 +10,6 @@ Windows is comming next
 
 
 ## HTTP version supported
----
 HTTP/1.1 is the default, and only version, I don't see the necessity to implement HTTP2.
 
 ## On Linux
