@@ -51,6 +51,7 @@ else ifeq ($(DISTRO),ubuntu)
 else ifeq ($(DISTRO),macos)
 	OPEN_SSLPREFIX := $(shell brew --prefix openssl@3)
 	CFLAGS += -I$(OPEN_SSLPREFIX)/include
+	LDFLAGS += -L$(OPEN_SSLPREFIX)/lib
 endif
 
 OBJlibnet = obj/network.o obj/request.o obj/response.o obj/monitor.o obj/http_cli.o
@@ -93,7 +94,7 @@ ez: $(EZ_OBJ)
 	gcc -o $@ $^ $(RELEASE_CFLAGS) $(SECURITY_FLAGS) $(COMMON_LIBS)
 
 wser-debug: $(DEBUG_OBJ)
-	gcc -o $@ $^ $(COMMON_LIBS) $(DEBUG_FLAGS) 
+	gcc -o $@ $^ $(LDFLAGS) $(COMMON_LIBS) $(DEBUG_FLAGS) 
 
 db-debug: $(DB_DEBUG_OBJ)
 	gcc -o $@ $^ $(COMMON_LIBS) $(DEBUG_FLAGS) $(DB_LIBS)
