@@ -237,8 +237,8 @@ int modify_monitor_event(int sock, int event)
 	if (find_sock(sock) == -1) {
 		return -1;
 	}
-	if (set_filter(sock, EVFILT_READ, event & MON_READ) == -1
-			|| set_filter(sock, EVFILT_WRITE, event & MON_WRITE) == -1) {
+	if (set_filter(sock, EVFILT_READ, event == EVFILT_READ) == -1
+			|| set_filter(sock, EVFILT_WRITE, event == EVFILT_WRITE) == -1) {
 		fprintf(stderr,"(%s): cannot modify socket event in the monitor",prog);
 		return -1;
 	}

@@ -101,7 +101,7 @@ int SSL_work_process(int data_sock, uint64_t domains,char *certificate_path)
 #if defined(__linux__)
 			add_socket_to_monitor(reload_event_fd, EPOLLIN) == -1
 #elif defined(__APPLE__)
-			add_socket_to_monitor(reload_event_fd, MON_READ) == -1
+			add_socket_to_monitor(reload_event_fd, EVFILT_READ) == -1
 #endif
 	   ){
 		fprintf(stderr,
@@ -456,7 +456,7 @@ static int handle_ssl_steps(struct Connection_data *cd, int cli_sock,
 #if defined(__linux__)
             if(modify_monitor_event(cli_sock, err == SSL_ERROR_WANT_WRITE ? EPOLLOUT : EPOLLIN) == -1) return -1;
 #elif defined(__APPLE__)
-            if(modify_monitor_event(cli_sock, err == SSL_ERROR_WANT_WRITE ? MON_WRITE : MON_READ) == -1) return -1;
+            if(modify_monitor_event(cli_sock, err == SSL_ERROR_WANT_WRITE ? EVFILT_WRITE : EVFILT_READ) == -1) return -1;
 #endif
         }
         return SSL_CLOSE;

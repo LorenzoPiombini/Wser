@@ -295,7 +295,7 @@ int main(int argc, char **argv)
 #if defined(__linux__)
 				add_socket_to_monitor(reload_event_fd, EPOLLIN) == -1
 #elif defined(__APPLE__)
-				add_socket_to_monitor(reload_event_fd, MON_READ) == -1
+				add_socket_to_monitor(reload_event_fd, EVFILT_READ) == -1
 #endif
 		   ){
 					fprintf(stderr, "(%s): cannot monitor SIGHUP\n",prog);
