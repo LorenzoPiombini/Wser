@@ -36,7 +36,6 @@ else
 endif
 
 DEBUG_FLAGS = -O0 -g3 -fsanitize=address,undefined
-SECURITY_FLAGS = -Wl,-z,noexecstack
 
 COMMON_LIBS := -lcrypto -lssl
 DB_LIBS := -lcrud -ldblua -llua5.4 -lworker
@@ -46,12 +45,15 @@ DB_LIBS := -lcrud -ldblua -llua5.4 -lworker
 ifeq ($(DISTRO),fedora)
 	CFLAGS += -DFEDORA
 	LIBDIR = /usr/lib64
+	SECURITY_FLAGS = -Wl,-z,noexecstack
 else ifeq ($(DISTRO),ubuntu)
 	LIBDIR = /usr/local/lib
+	SECURITY_FLAGS = -Wl,-z,noexecstack
 else ifeq ($(DISTRO),macos)
 	OPEN_SSLPREFIX := $(shell brew --prefix openssl@3)
 	CFLAGS += -I$(OPEN_SSLPREFIX)/include
 	LDFLAGS += -L$(OPEN_SSLPREFIX)/lib
+	SECURITY_FLAGS = -Wl
 endif
 
 OBJlibnet = obj/network.o obj/request.o obj/response.o obj/monitor.o obj/http_cli.o
